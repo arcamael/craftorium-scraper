@@ -45,47 +45,15 @@ AI_CACHE_FILE = Path(os.environ.get("AI_CACHE_FILE", "ai_verdict_cache.json"))
 
 HASHTAG = "#знайомство"
 
-# Emoji anchors for "Анкета Мрійника" format.
-# Order matters — these are sequential steps.
-STEP_ANCHORS = [
-    ("q1_name",       "✈"),
-    ("q2_superhero",  "👁"),
-    ("q3_holiday",    "📆"),
-    ("q4_sabbatical", "↗"),
-    ("q5_million",    "💰"),
-    ("q6_auction",    "🍓"),
-    ("q7_share",      "🎵"),
-    ("q9_billion",    "☀"),
-]
-
-# Boilerplate to strip from each answer block.
-STEP_HEADERS = [
-    "Перша сходинка", "Друга сходинка", "Третя сходинка", "Четверта сходинка",
-    "П'ята сходинка", "Пʼята сходинка", "Пята сходинка",
-    "Сходинка шоста", "Шоста сходинка",
-    "Сходинка сьома", "Сьома сходинка",
-    "Сходинка дев'ята", "Сходинка девʼята", "Дев'ята сходинка", "Девʼята сходинка",
-    "Анкета Мрійника",
-]
-
-# Original question texts — stripped if present so only answer remains.
-QUESTION_TEXTS = [
-    "Як мені би хотілося, щоб мене називали інші люди?",
-    "На кого я схожий(схожа) із супергероїв?",
-    "Моє улюблене свято?",
-    "Як би в мене була оплачувальна  відпустка від праці на 3-6 місяців, як би я розвивався(розвивалася)?",
-    "Як би в мене була оплачувальна відпустка від праці на 3-6 місяців, як би я розвивався(розвивалася)?",
-    "Як би в мене було 1 000 000 доларів, що би я  купив(купила) в першу чергу?",
-    "Як би в мене було 1 000 000 доларів, що би я купив(купила) в першу чергу?",
-    "Як би була можливість прийняти участь у аукціоні, що би я виставив(виставила) на продаж?",
-    "Чим я можу поділитися із людьми і отримав(отримала) би задоволення?",
-    "Як би в мене було 1 000 000 000 доларів і купа вільного часу, чим би я займався(займалася)?",
+# Field keys for the 9 questions, in the order they appear in the post and in the sheet.
+STEP_KEYS = [
+    "q1_name", "q2_superhero", "q3_holiday", "q4_sabbatical",
+    "q5_million", "q6_auction", "q7_share", "q8_dream", "q9_billion",
 ]
 
 MAIN_HEADERS = [
     "telegram_id", "username", "display_name", "message_date", "message_link",
-    "q1_name", "q2_superhero", "q3_holiday", "q4_sabbatical",
-    "q5_million", "q6_auction", "q7_share", "q9_billion",
+    *STEP_KEYS,
 ]
 
 SKIPPED_HEADERS = [
@@ -97,35 +65,41 @@ LOG_HEADERS = [
     "parsed_partial", "skipped", "appended_new",
 ]
 
-# ---------- Parsing logic ----------
+# ---------- AI extraction ----------
 
-def normalize(text: str) -> str:
-    """Strip variation selector U+FE0F so ✈️ matches ✈, ☀️ matches ☀, etc."""
-    return text.replace("\ufe0f", "")
+_AI_SYSTEM_PROMPT = """You analyze Ukrainian-language Telegram posts for the "Анкета Мрійника" (Dreamer's Questionnaire) — a 9-question self-introduction format.
 
+The 9 questions, in order:
+1. q1_name      — "Як мені би хотілося, щоб мене називали інші люди?" (the name they want to be called)
+2. q2_superhero — "На кого я схожий(схожа) із супергероїв?" (which superhero or character they resemble)
+3. q3_holiday   — "Моє улюблене свято?" (their favorite holiday)
+4. q4_sabbatical — "Як би в мене була оплачувальна відпустка від праці на 3-6 місяців, як би я розвивався(розвивалася)?" (how they'd develop during a paid 3-6 month sabbatical)
+5. q5_million   — "Як би в мене було 1 000 000 доларів, що би я купив(купила) в першу чергу?" (what they'd buy first with $1,000,000)
+6. q6_auction   — "Як би була можливість прийняти участь у аукціоні, що би я виставив(виставила) на продаж?" (what they'd auction off)
+7. q7_share     — "Чим я можу поділитися із людьми і отримав(отримала) би задоволення?" (what they could share with people for personal satisfaction)
+8. q8_dream     — "Мрія" (their dream or life aspiration — what they hope to achieve)
+9. q9_billion   — "Як би в мене було 1 000 000 000 доларів і купа вільного часу, чим би я займався(займалася)?" (what they'd do with $1,000,000,000 and abundant free time)
 
-STEP_NUMBERS = ["1", "2", "3", "4", "5", "6", "7", "9"]
+You will receive a forwarded message. Decide:
 
-# ---------- AI verification ----------
+`is_anketa_mriynyka` is TRUE if and only if the user's first three responses, in document order, ATTEMPT to address questions 1, 2, and 3. Responses need not be literal or correct — Q1 needs any name/nickname, Q2 needs any character/figure/emotion/trait, Q3 needs any holiday/celebration/special day.
 
-_AI_SYSTEM_PROMPT = """You verify Ukrainian-language survey responses for the "Анкета Мрійника" (Dreamer's Questionnaire) format.
+If `is_anketa_mriynyka` is TRUE, also extract the user's response to each question into the corresponding field. Posts often echo the question text before the answer — extract only the user's response, not the echoed question. Trim hashtags and step labels (e.g. "Перша сходинка"). Use an empty string for any field where no response is present.
 
-The questionnaire's first three questions are:
-1. "Як мені би хотілося, щоб мене називали інші люди?" — what name the person would like others to call them.
-2. "На кого я схожий(схожа) із супергероїв?" — which superhero or fictional character the person resembles.
-3. "Моє улюблене свято?" — the person's favorite holiday or celebration.
+If `is_anketa_mriynyka` is FALSE, set every answer field to an empty string."""
 
-You will receive a forwarded message. The message often echoes the question text before each answer — ignore those echoes and look at what the user actually wrote as their response.
-
-Decide whether the user's first three responses, in document order, ATTEMPT to address questions 1, 2, and 3 respectively. The responses do not need to be literal, complete, or even correct — they only need to be aimed at the right question:
-- Q1: any name, nickname, or self-identifier counts.
-- Q2: any character, figure, emotion, or trait the user compares themselves to counts (need not be a literal superhero).
-- Q3: any holiday, festival, or special day counts.
-
-Reply with one word: YES if all three responses target questions 1-3 in order, NO otherwise. No explanation."""
+_OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "is_anketa_mriynyka": {"type": "boolean"},
+        **{key: {"type": "string"} for key in STEP_KEYS},
+    },
+    "required": ["is_anketa_mriynyka", *STEP_KEYS],
+    "additionalProperties": False,
+}
 
 _ai_client: anthropic.Anthropic | None = None
-_ai_cache: dict[str, bool] | None = None
+_ai_cache: dict[str, dict | None] | None = None
 
 
 def _get_ai_client() -> anthropic.Anthropic:
@@ -137,7 +111,7 @@ def _get_ai_client() -> anthropic.Anthropic:
     return _ai_client
 
 
-def _load_ai_cache() -> dict[str, bool]:
+def _load_ai_cache() -> dict[str, dict | None]:
     global _ai_cache
     if _ai_cache is None:
         if AI_CACHE_FILE.exists():
@@ -152,86 +126,62 @@ def _save_ai_cache() -> None:
         AI_CACHE_FILE.write_text(json.dumps(_ai_cache, indent=2, ensure_ascii=False))
 
 
-def _ai_verify_first_three(text: str) -> bool:
-    """Ask Claude whether the first 3 answers in `text` correspond to questions 1-3. Cached on disk by content hash."""
+def _ai_analyze(text: str) -> dict | None:
+    """Return dict of q1..q9_billion answers if `text` is Анкета Мрійника, else None.
+
+    Raises ``anthropic.APIError``, ``json.JSONDecodeError`` (or ``ValueError``) on AI failure.
+    Result cached on disk by sha256(text). One Claude call extracts and verifies in a single pass.
+    """
     cache = _load_ai_cache()
     key = hashlib.sha256(text.encode("utf-8")).hexdigest()
     if key in cache:
-        return cache[key]
+        cached = cache[key]
+        if cached is None:
+            return None
+        if isinstance(cached, dict):
+            # Backfill any keys missing from older cache schemas (e.g. q8_dream).
+            return {k: cached.get(k, "") for k in STEP_KEYS}
+        # Legacy non-dict entry: fall through and re-analyze.
 
-    try:
-        response = _get_ai_client().messages.create(
-            model=AI_MODEL,
-            max_tokens=8,
-            system=[{
-                "type": "text",
-                "text": _AI_SYSTEM_PROMPT,
-                "cache_control": {"type": "ephemeral"},
-            }],
-            messages=[{"role": "user", "content": text}],
-        )
-        verdict_text = next(
-            (b.text for b in response.content if b.type == "text"), ""
-        ).strip().upper()
-        verdict = verdict_text.startswith("YES")
-    except anthropic.APIError as e:
-        print(f"[AI] API error: {e}; treating as match (structural fallback)", file=sys.stderr)
-        return True
+    response = _get_ai_client().messages.create(
+        model=AI_MODEL,
+        max_tokens=4096,
+        system=[{
+            "type": "text",
+            "text": _AI_SYSTEM_PROMPT,
+            "cache_control": {"type": "ephemeral"},
+        }],
+        messages=[{"role": "user", "content": text}],
+        output_config={
+            "format": {"type": "json_schema", "schema": _OUTPUT_SCHEMA}
+        },
+    )
+    text_block = next((b.text for b in response.content if b.type == "text"), "")
+    parsed = json.loads(text_block)
 
-    cache[key] = verdict
+    if not parsed.get("is_anketa_mriynyka"):
+        cache[key] = None
+        _save_ai_cache()
+        return None
+
+    answers = {k: parsed.get(k, "") for k in STEP_KEYS}
+    cache[key] = answers
     _save_ai_cache()
-    return verdict
+    return answers
 
 
 def is_anketa_mriynyka(text: str) -> bool:
-    """Qualifies if has #знайомство AND AI confirms first 3 answers match questions 1-3."""
+    """True iff message has #знайомство and AI confirms first 3 answers match questions 1-3."""
     if not text or HASHTAG not in text:
         return False
-    return _ai_verify_first_three(text)
+    return _ai_analyze(text) is not None
 
 
 def parse_message(text: str) -> dict | None:
     """Return dict with q1..q9_billion fields, or None if not Анкета Мрійника."""
-    if not is_anketa_mriynyka(text):
+    if not text or HASHTAG not in text:
         return None
-
-    text = normalize(text)
-
-    # Build regex that splits on any anchor emoji.
-    anchor_pattern = "|".join(re.escape(e) for _, e in STEP_ANCHORS)
-    # Find positions of all anchors in order of appearance.
-    positions = []
-    for key, emoji in STEP_ANCHORS:
-        idx = text.find(emoji)
-        positions.append((idx, key))
-
-    # Keep only anchors actually present, sort by position.
-    positions = [(p, k) for p, k in positions if p != -1]
-    positions.sort()
-
-    result = {key: "" for key, _ in STEP_ANCHORS}
-
-    for i, (start, key) in enumerate(positions):
-        end = positions[i + 1][0] if i + 1 < len(positions) else len(text)
-        block = text[start:end]
-        # Remove the anchor emoji itself.
-        emoji = dict(STEP_ANCHORS)[key]
-        block = block.replace(emoji, "", 1)
-        # Strip step headers.
-        for header in STEP_HEADERS:
-            block = block.replace(header, "")
-        # Strip question texts.
-        for q in QUESTION_TEXTS:
-            block = block.replace(q, "")
-        # Remove leading "1", "2" etc.
-        block = re.sub(r"^\s*\d+\s*\)\s*", "", block.strip())
-        # Remove hashtag lines.
-        block = re.sub(r"#\S+", "", block)
-        # Normalize whitespace.
-        block = re.sub(r"\n{3,}", "\n\n", block).strip()
-        result[key] = block
-
-    return result
+    return _ai_analyze(text)
 
 
 def count_filled(parsed: dict) -> int:
@@ -258,7 +208,6 @@ def ensure_worksheet(sh, title: str, headers: list[str]):
         ws = sh.add_worksheet(title=title, rows=1000, cols=max(15, len(headers)))
         ws.append_row(headers)
         return ws
-    # If exists but empty, add headers.
     if not ws.get_all_values():
         ws.append_row(headers)
     return ws
@@ -304,7 +253,6 @@ async def run(mode: str):
     state = load_state()
     last_id = state.get("last_message_id", 0)
 
-    # Min id for incremental: only messages with id > last_id.
     min_id = last_id if mode == "incremental" else 0
 
     print(f"[{mode}] Connecting to Telegram as user...")
@@ -312,7 +260,7 @@ async def run(mode: str):
     await client.start()
 
     entity = await client.get_entity(CHANNEL)
-    print(f"[{mode}] Channel: {getattr(entity, 'title', CHANNEL)} (id={entity.id}")
+    print(f"[{mode}] Channel: {getattr(entity, 'title', CHANNEL)} (id={entity.id})")
 
     sh = open_sheets()
     ws_main = ensure_worksheet(sh, GS_MAIN, MAIN_HEADERS)
@@ -322,88 +270,100 @@ async def run(mode: str):
     already = existing_message_ids(ws_main)
     print(f"[{mode}] Already in sheet: {len(already)} messages")
 
-    rows_to_append = []
-    rows_skipped = []
+    rows_to_append: list[list] = []
+    rows_skipped: list[list] = []
     counts = {"found": 0, "full": 0, "partial": 0, "skipped": 0, "new": 0}
     max_seen_id = last_id
     scanned = 0
+    flush_interval = int(os.environ.get("FLUSH_INTERVAL", "100"))
 
-    async for msg in client.iter_messages(entity, min_id=min_id, reverse=True):
-        scanned += 1
-        if scanned % 500 == 0:
-            print(f"[{mode}] scanned={scanned} found={counts['found']} new={counts['new']} ...")
-        if not msg.text:
-            continue
-        if HASHTAG not in msg.text:
-            continue
+    def flush() -> None:
+        if rows_to_append:
+            append_in_chunks(ws_main, rows_to_append)
+            rows_to_append.clear()
+        if rows_skipped:
+            append_in_chunks(ws_skipped, rows_skipped)
+            rows_skipped.clear()
+        state["last_message_id"] = max_seen_id
+        save_state(state)
 
-        counts["found"] += 1
-        max_seen_id = max(max_seen_id, msg.id)
+    try:
+        async for msg in client.iter_messages(entity, min_id=min_id, reverse=True):
+            scanned += 1
+            if scanned % 500 == 0:
+                print(f"[{mode}] scanned={scanned} found={counts['found']} new={counts['new']} ...")
+            if not msg.text:
+                continue
+            if HASHTAG not in msg.text:
+                continue
 
-        # Build sender metadata.
-        sender = await msg.get_sender() if msg.sender_id else None
-        if isinstance(sender, User):
-            tg_id = sender.id
-            username = f"@{sender.username}" if sender.username else ""
-            display = " ".join(p for p in [sender.first_name, sender.last_name] if p)
-        elif isinstance(sender, Channel):
-            tg_id = sender.id
-            username = f"@{sender.username}" if sender.username else ""
-            display = sender.title or ""
-        else:
-            tg_id = msg.sender_id or ""
-            username = ""
-            display = ""
+            counts["found"] += 1
+            max_seen_id = max(max_seen_id, msg.id)
 
-        link = f"https://t.me/{CHANNEL}/{msg.id}"
-        date_iso = msg.date.astimezone(timezone.utc).isoformat() if msg.date else ""
+            sender = await msg.get_sender() if msg.sender_id else None
+            if isinstance(sender, User):
+                tg_id = sender.id
+                username = f"@{sender.username}" if sender.username else ""
+                display = " ".join(p for p in [sender.first_name, sender.last_name] if p)
+            elif isinstance(sender, Channel):
+                tg_id = sender.id
+                username = f"@{sender.username}" if sender.username else ""
+                display = sender.title or ""
+            else:
+                tg_id = msg.sender_id or ""
+                username = ""
+                display = ""
 
-        if msg.id in already:
-            continue  # dedup safety even in bootstrap
+            link = f"https://t.me/{CHANNEL}/{msg.id}"
+            date_iso = msg.date.astimezone(timezone.utc).isoformat() if msg.date else ""
 
-        parsed = parse_message(msg.text)
-        if parsed is None:
-            counts["skipped"] += 1
-            preview = msg.text[:200].replace("\n", " ")
-            rows_skipped.append([
-                tg_id, username, date_iso, link,
-                "not Анкета Мрійника format", preview,
+            if msg.id in already:
+                continue  # dedup safety even in bootstrap
+
+            try:
+                parsed = parse_message(msg.text)
+            except (anthropic.APIError, json.JSONDecodeError, ValueError) as e:
+                counts["skipped"] += 1
+                preview = msg.text[:200].replace("\n", " ")
+                reason = f"AI analysis error: {type(e).__name__}: {e}"[:200]
+                rows_skipped.append([tg_id, username, date_iso, link, reason, preview])
+                print(f"[AI] Error on msg {msg.id}: {reason}", file=sys.stderr)
+                continue
+
+            if parsed is None:
+                counts["skipped"] += 1
+                preview = msg.text[:200].replace("\n", " ")
+                rows_skipped.append([
+                    tg_id, username, date_iso, link,
+                    "not Анкета Мрійника format", preview,
+                ])
+                continue
+
+            filled = count_filled(parsed)
+            if filled == len(STEP_KEYS):
+                counts["full"] += 1
+            else:
+                counts["partial"] += 1
+
+            rows_to_append.append([
+                tg_id, username, display, date_iso, link,
+                *(parsed[k] for k in STEP_KEYS),
             ])
-            continue
+            counts["new"] += 1
 
-        filled = count_filled(parsed)
-        if filled == len(STEP_ANCHORS):
-            counts["full"] += 1
-        else:
-            counts["partial"] += 1
+            if scanned % flush_interval == 0:
+                flush()
 
-        rows_to_append.append([
-            tg_id, username, display, date_iso, link,
-            parsed["q1_name"], parsed["q2_superhero"], parsed["q3_holiday"],
-            parsed["q4_sabbatical"], parsed["q5_million"], parsed["q6_auction"],
-            parsed["q7_share"], parsed["q9_billion"],
+        flush()
+        ws_log.append_row([
+            datetime.now(timezone.utc).isoformat(),
+            mode,
+            counts["found"], counts["full"], counts["partial"],
+            counts["skipped"], counts["new"],
         ])
-        counts["new"] += 1
-
-    # Batch append to reduce API calls.
-    if rows_to_append:
-        append_in_chunks(ws_main, rows_to_append)
-    if rows_skipped:
-        append_in_chunks(ws_skipped, rows_skipped)
-
-    # Log the run.
-    ws_log.append_row([
-        datetime.now(timezone.utc).isoformat(),
-        mode,
-        counts["found"], counts["full"], counts["partial"],
-        counts["skipped"], counts["new"],
-    ])
-
-    # Update state.
-    state["last_message_id"] = max_seen_id
-    save_state(state)
-
-    await client.disconnect()
+    finally:
+        flush()
+        await client.disconnect()
 
     print(f"[{mode}] DONE — found={counts['found']} full={counts['full']} "
           f"partial={counts['partial']} skipped={counts['skipped']} "

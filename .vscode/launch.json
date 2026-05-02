@@ -1,0 +1,38 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Scraper: incremental",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scraper.py",
+      "args": ["--mode", "incremental"],
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "Scraper: bootstrap",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scraper.py",
+      "args": ["--mode", "bootstrap"],
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "Debug parse_message on sample.txt",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/debug_parse.py",
+      "args": ["sample.txt"],
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    }
+  ]
+}

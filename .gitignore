@@ -1,0 +1,10 @@
+.venv/
+.idea/
+.env
+*.session
+*.session-journal
+gsheets-credentials.json
+last_run.json
+__pycache__/
+*.pyc
+ai_verdict_cache.json

@@ -83,6 +83,7 @@ def cmd_topics(args) -> None:
     pipeline.run_topics(
         group_id=g["_id"] if g else None,
         user_id=_resolve_user(args.user),
+        refresh=args.refresh,
     )
 
 
@@ -195,6 +196,8 @@ def build_parser() -> argparse.ArgumentParser:
     t = sub.add_parser("topics", help="AI-cluster user messages into topics")
     t.add_argument("--group", default=None)
     t.add_argument("--user", default=None)
+    t.add_argument("--refresh", action="store_true",
+                   help="re-cluster from scratch (drop existing topics, ignore watermark)")
     t.set_defaults(func=cmd_topics)
 
     gr = sub.add_parser("graph", help="rebuild edges, or export node-link JSON")

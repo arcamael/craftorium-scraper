@@ -303,8 +303,12 @@ def _apply_topic_update(user_id, group_id, upd: dict, msg_dates: dict,
     return doc
 
 
-def run_topics(group_id: int | None = None, user_id=None) -> dict:
-    """Incrementally cluster each targeted user's new messages into topics."""
+def run_topics(group_id: int | None = None, user_id=None, refresh: bool = False) -> dict:
+    """Incrementally cluster each targeted user's new messages into topics.
+
+    ``refresh=True`` re-clusters a user from scratch (drops existing topics and ignores
+    the watermark) — use it after a user's dream_goals change so topics get re-linked.
+    """
     counts = {"users": 0, "messages": 0, "topics_touched": 0}
     touched_users = []
 
@@ -312,7 +316,9 @@ def run_topics(group_id: int | None = None, user_id=None) -> dict:
         user = db.users().find_one({"_id": uid})
         if not user:
             continue
-        marker = user.get("last_topic_at")
+        if refresh:
+            db.topics().delete_many({"user_id": uid})
+        marker = None if refresh else user.get("last_topic_at")
         mq = {"sender_id": uid}
         if marker:
             mq["date"] = {"$gt": marker}

@@ -3,8 +3,9 @@
 import argparse
 import asyncio
 import json
+from pathlib import Path
 
-from craftorium import config, db, graph, pipeline
+from craftorium import config, dashboard, db, graph, pipeline
 from craftorium.telegram import make_client
 
 
@@ -138,6 +139,15 @@ def cmd_profile(args) -> None:
     print(_json(profile))
 
 
+def cmd_dashboard(args) -> None:
+    d = dashboard.build(args.out)
+    print(f"[dashboard] wrote {args.out}")
+    print(f"  {d['kpi']['messages']} messages · {d['kpi']['users']} users · "
+          f"{d['kpi']['q_classic']}+{d['kpi']['q_adult']} questionnaires · "
+          f"graph: {len(d['graph']['nodes'])} nodes")
+    print(f"  open it in a browser:  file://{Path(args.out).resolve()}")
+
+
 def cmd_stats(_args) -> None:
     stats = {
         "db": config.MONGODB_DB,
@@ -203,6 +213,10 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--user", required=True)
     pr.add_argument("--messages", type=int, default=20, help="recent messages to include")
     pr.set_defaults(func=cmd_profile)
+
+    dash = sub.add_parser("dashboard", help="render the local HTML overview dashboard")
+    dash.add_argument("--out", default="dashboard.html", help="output HTML path")
+    dash.set_defaults(func=cmd_dashboard)
 
     sub.add_parser("stats", help="print DB counts").set_defaults(func=cmd_stats)
     return p

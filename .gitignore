@@ -8,3 +8,4 @@ last_run.json
 __pycache__/
 *.pyc
 ai_verdict_cache.json
+dashboard.html

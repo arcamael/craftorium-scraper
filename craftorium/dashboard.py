@@ -46,12 +46,24 @@ def _gather() -> dict:
     total_users = db.users().count_documents({})
     active = len(db.messages().distinct("sender_id"))
 
-    duser = db.users().find_one({"last_topic_at": {"$exists": True}})
+    # Showcase the best-connected user: most 'advances' (progress) edges, but keep the
+    # graph readable by skipping anyone whose message fan is too dense.
+    duid = None
+    for r in db.edges().aggregate([{"$match": {"type": "advances"}},
+                                   {"$group": {"_id": "$user_id", "n": {"$sum": 1}}},
+                                   {"$sort": {"n": -1}}]):
+        if db.messages().count_documents({"sender_id": r["_id"]}) <= 150:
+            duid = r["_id"]
+            break
+    if duid is None:
+        du = db.users().find_one({"last_topic_at": {"$exists": True}})
+        duid = du["_id"] if du else None
     gpreview = {"nodes": [], "links": [], "user": None}
-    if duser:
-        g = graph.export_user(duser["_id"])
+    if duid is not None:
+        duser = db.users().find_one({"_id": duid})
+        g = graph.export_user(duid)
         gpreview = {"nodes": g["nodes"], "links": g["links"],
-                    "user": (duser.get("usernames") or [str(duser["_id"])])[0]}
+                    "user": (duser.get("usernames") or [str(duid)])[0]}
 
     return {
         "group": grp.get("title", ""), "username": grp.get("username", ""),

@@ -218,31 +218,31 @@ def _coverage(cov) -> str:
     return "".join(s)
 
 
-def _graph(g) -> str:
+def _graph(g, W=440, H=340, labeled=False, repel=780, linklen=46) -> str:
     if not g["nodes"]:
         return '<div class="empty">(немає даних — запустіть <code>topics</code>)</div>'
     rnd = random.Random(_SEED)
-    W, H = 440, 340
     COL = {"user": "var(--s1)", "topic": "var(--s2)", "goal": "var(--s8)", "message": "var(--muted)"}
     R = {"user": 11, "topic": 8, "goal": 9, "message": 3}
+    spread = min(W, H) * 0.5
     nodes = [dict(nid=nd["id"], type=nd["type"], label=nd.get("label", ""),
-                  x=W/2 + (rnd.random()-.5)*180, y=H/2 + (rnd.random()-.5)*180, vx=0, vy=0)
+                  x=W/2 + (rnd.random()-.5)*spread, y=H/2 + (rnd.random()-.5)*spread, vx=0, vy=0)
              for nd in g["nodes"]]
     idx = {nd["nid"]: i for i, nd in enumerate(nodes)}
     links = [(idx[l["source"]], idx[l["target"]], l["type"])
              for l in g["links"] if l["source"] in idx and l["target"] in idx]
-    for _ in range(420):
+    for _ in range(460):
         for i in range(len(nodes)):
             for j in range(i + 1, len(nodes)):
                 a, b = nodes[i], nodes[j]
                 dx, dy = a["x"]-b["x"], a["y"]-b["y"]
-                d2 = dx*dx + dy*dy or 1; d = math.sqrt(d2); f = 780/d2
+                d2 = dx*dx + dy*dy or 1; d = math.sqrt(d2); f = repel/d2
                 dx /= d; dy /= d
                 a["vx"] += dx*f; a["vy"] += dy*f; b["vx"] -= dx*f; b["vy"] -= dy*f
         for si, ti, _t in links:
             a, b = nodes[si], nodes[ti]
             dx, dy = b["x"]-a["x"], b["y"]-a["y"]
-            d = math.sqrt(dx*dx+dy*dy) or 1; f = (d-46)*0.02
+            d = math.sqrt(dx*dx+dy*dy) or 1; f = (d-linklen)*0.02
             dx /= d; dy /= d
             a["vx"] += dx*f; a["vy"] += dy*f; b["vx"] -= dx*f; b["vy"] -= dy*f
         for nd in nodes:
@@ -260,6 +260,18 @@ def _graph(g) -> str:
         s.append(f'<circle cx="{nd["x"]:.1f}" cy="{nd["y"]:.1f}" r="{R.get(nd["type"],4)}" '
                  f'fill="{COL.get(nd["type"],"var(--muted)")}" stroke="var(--surface)" stroke-width="1.5">'
                  f'<title>{_esc(nd["type"])}: {_esc(nd["label"] or nd["nid"])}</title></circle>')
+    if labeled:
+        # Persistent labels on the meaningful nodes only (goal/topic/user); messages stay dots.
+        cap = {"goal": 34, "topic": 30, "user": 24}
+        for nd in nodes:
+            if nd["type"] in cap and nd["label"]:
+                lab = nd["label"]
+                lab = lab if len(lab) <= cap[nd["type"]] else lab[:cap[nd["type"]] - 1] + "…"
+                s.append(
+                    f'<text x="{nd["x"]+R.get(nd["type"],4)+4:.1f}" y="{nd["y"]+4:.1f}" '
+                    f'font-size="12" fill="var(--ink)" paint-order="stroke" '
+                    f'stroke="var(--surface)" stroke-width="3" stroke-linejoin="round" '
+                    f'pointer-events="none">{_esc(lab)}</text>')
     s.append("</svg>")
     return "".join(s)
 
@@ -394,3 +406,93 @@ def build(out_path) -> dict:
                 ensure_ascii=False).replace("</", "<\\/")))
     Path(out_path).write_text(page, encoding="utf-8")
     return d
+
+
+_USER_PAGE = r"""<!DOCTYPE html><html lang="uk"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Craftorium — граф __TITLE__</title><style>
+:root{color-scheme:light dark;--plane:#f9f9f7;--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;
+--muted:#898781;--border:rgba(11,11,11,.10);--axis:#c3c2b7;
+--s1:#2a78d6;--s2:#1baf7a;--s3:#eda100;--s8:#eb6834;}
+@media(prefers-color-scheme:dark){:root:where(:not([data-theme=light])){--plane:#0d0d0d;--surface:#1a1a19;
+--ink:#fff;--ink2:#c3c2b7;--muted:#898781;--border:rgba(255,255,255,.10);--axis:#383835;
+--s1:#3987e5;--s2:#199e70;--s3:#c98500;--s8:#d95926;}}
+:root[data-theme=dark]{--plane:#0d0d0d;--surface:#1a1a19;--ink:#fff;--ink2:#c3c2b7;--muted:#898781;
+--border:rgba(255,255,255,.10);--axis:#383835;--s1:#3987e5;--s2:#199e70;--s3:#c98500;--s8:#d95926;}
+*{box-sizing:border-box}body{margin:0;background:var(--plane);color:var(--ink);padding:28px;line-height:1.4;
+font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+h1{font-size:1.4rem;margin:0 0 2px}.sub{color:var(--ink2);font-size:.85rem;margin-bottom:20px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px 18px;margin-bottom:16px}
+.card h2{font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0 0 12px;font-weight:600}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:.8rem;color:var(--ink2);margin-top:10px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.dot{width:10px;height:10px;border-radius:3px;display:inline-block}
+svg{display:block;width:100%;height:auto;overflow:visible}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:760px){.grid2{grid-template-columns:1fr}}
+.goal{padding:8px 0;border-bottom:1px solid var(--border);font-size:.9rem}
+.goal .k{color:var(--s8);font-size:.72rem;text-transform:uppercase;letter-spacing:.04em}
+.topic{padding:8px 0;border-bottom:1px solid var(--border)}
+.topic .t{font-weight:600;font-size:.92rem}.topic .s{color:var(--ink2);font-size:.83rem}
+.topic .m{color:var(--muted);font-size:.75rem;margin-top:2px}
+.empty{color:var(--muted);padding:40px;text-align:center}
+circle:hover{filter:brightness(1.15)}
+</style></head><body>
+<h1>Граф користувача __TITLE__</h1>
+<div class="sub">__SUB__</div>
+<div class="card"><h2>Мрії → теми → повідомлення</h2>__GRAPH__
+<div class="legend">__GLEG__</div></div>
+<div class="grid2">
+<div class="card"><h2>Мрії (dream goals)</h2>__GOALS__</div>
+<div class="card"><h2>Теми (AI)</h2>__TOPICS__</div>
+</div>
+</body></html>"""
+
+
+def build_user_graph(user_id, out_path) -> dict:
+    """Render a focused, labeled graph page for one user. Returns node/link counts."""
+    user = db.users().find_one({"_id": user_id})
+    if not user:
+        raise ValueError(f"user {user_id} not found")
+    g = graph.export_user(user_id)
+    handle = (user.get("usernames") or [str(user_id)])[0]
+    goals = user.get("dream_goals", [])
+    topics = list(db.topics().find({"user_id": user_id}).sort("last_msg_date", 1))
+
+    title = _esc(handle)
+    sub = (f'{_esc((user.get("display_names") or [""])[0])} · '
+           f'{len(goals)} мрій · {len(topics)} тем · '
+           f'{db.messages().count_documents({"sender_id": user_id})} повідомлень')
+
+    gleg = "".join(f'<span><i class="dot" style="background:{c}"></i>{l}</span>'
+                   for c, l in [("var(--s1)", "учасник"), ("var(--s2)", "тема"),
+                                ("var(--s8)", "мрія"), ("var(--muted)", "повідомлення")]) + \
+        '<span><i class="dot" style="background:var(--s8)"></i>грань «прогрес до мрії»</span>'
+
+    goals_html = "".join(
+        f'<div class="goal"><span class="k">{_esc(gg["goal_id"])}</span><br>{_esc(gg["text"])}</div>'
+        for gg in goals) or '<div class="empty">немає мрій (анкета не заповнена)</div>'
+
+    def _topic_row(t):
+        prog = t.get("progress", {})
+        chips = ""
+        for gid in t.get("related_goal_ids", []):
+            sig = prog.get(gid, {}).get("signal")
+            chips += (f' <span style="color:var(--s8)">→ {_esc(gid)}'
+                      f'{f" ({sig:+.1f})" if isinstance(sig, (int, float)) else ""}</span>')
+        return (f'<div class="topic"><div class="t">{_esc(t.get("label", ""))}</div>'
+                f'<div class="s">{_esc(t.get("summary", ""))}</div>'
+                f'<div class="m">{len(t.get("message_ids", []))} повідомлень{chips}</div></div>')
+
+    topics_html = "".join(_topic_row(t) for t in topics) or \
+        '<div class="empty">немає тем — запустіть <code>topics --user</code></div>'
+
+    page = (_USER_PAGE
+            .replace("__TITLE__", title)
+            .replace("__SUB__", sub)
+            .replace("__GRAPH__", _graph(g, W=940, H=640, labeled=True, repel=2600, linklen=95))
+            .replace("__GLEG__", gleg)
+            .replace("__GOALS__", goals_html)
+            .replace("__TOPICS__", topics_html))
+    Path(out_path).write_text(page, encoding="utf-8")
+    return {"nodes": len(g["nodes"]), "links": len(g["links"]),
+            "goals": len(goals), "topics": len(topics), "handle": handle}

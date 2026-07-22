@@ -36,7 +36,7 @@ Four incremental, idempotent stages:
 | ingest | `ingest --group X [--full] [--limit N]` | pull all messages → `messages` + `users` |
 | questionnaire | `questionnaire --group X` | extract both questionnaire formats → `users.questionnaire*` + `dream_goals` |
 | topics | `topics --group X [--user @u] [--refresh]` | AI-cluster messages into topics with dream-goal links |
-| graph | `graph --group X` (or `--user @u --export`) | rebuild `edges`; `--export` prints node-link JSON |
+| graph | `graph --group X` (or `--user @u [--export\|--html]`) | rebuild `edges`; `--export` prints node-link JSON; `--html` renders a labeled per-user graph page |
 
 Other commands: `daily` (runs all four incrementally), `profile --user @u`, `stats`,
 `dashboard [--out dashboard.html]`, `ai-status`, `import-results`.

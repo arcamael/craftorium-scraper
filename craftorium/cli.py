@@ -91,6 +91,15 @@ def cmd_topics(args) -> None:
 def cmd_graph(args) -> None:
     g = db.resolve_group(args.group) if args.group else None
     uid = _resolve_user(args.user)
+    if args.html:
+        if uid is None:
+            raise SystemExit("--html requires --user")
+        out = args.out or f"graph_{args.user.lstrip('@')}.html"
+        info = dashboard.build_user_graph(uid, out)
+        print(f"[graph] wrote {out}  ({info['nodes']} nodes, {info['goals']} goals, "
+              f"{info['topics']} topics)")
+        print(f"  open it in a browser:  file://{Path(out).resolve()}")
+        return
     if args.export:
         if uid is None:
             raise SystemExit("--export requires --user")
@@ -240,10 +249,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="re-cluster from scratch (drop existing topics, ignore watermark)")
     t.set_defaults(func=cmd_topics)
 
-    gr = sub.add_parser("graph", help="rebuild edges, or export node-link JSON")
+    gr = sub.add_parser("graph", help="rebuild edges, export JSON, or render a user's graph")
     gr.add_argument("--group", default=None)
     gr.add_argument("--user", default=None)
     gr.add_argument("--export", action="store_true", help="print node-link JSON for --user")
+    gr.add_argument("--html", action="store_true",
+                    help="render a labeled HTML graph page for --user")
+    gr.add_argument("--out", default=None, help="output HTML path (with --html)")
     gr.set_defaults(func=cmd_graph)
 
     d = sub.add_parser("daily", help="run all four stages incrementally")

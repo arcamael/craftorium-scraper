@@ -12,3 +12,4 @@ topics_cache.json
 ai_pending.jsonl
 ai_results.jsonl
 dashboard.html
+graph_*.html

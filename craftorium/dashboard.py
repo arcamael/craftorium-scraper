@@ -7,6 +7,7 @@ personal data (names, usernames), so keep it local / gitignored.
 """
 
 import html
+import json
 import math
 import random
 from datetime import datetime, timezone
@@ -65,6 +66,51 @@ def _gather() -> dict:
         gpreview = {"nodes": g["nodes"], "links": g["links"],
                     "user": (duser.get("usernames") or [str(duid)])[0]}
 
+    # Drill-down data: posts per hashtag, and the users behind each coverage segment.
+    hashtag_posts = {}
+    for h in hashtags:
+        tag = h["t"]
+        hashtag_posts[tag] = [
+            {"link": m.get("tg_link", ""),
+             "user": m.get("username") or m.get("display_name") or "",
+             "date": m["date"].strftime("%Y-%m-%d") if m.get("date") else "",
+             "text": (m.get("text", "") or "")[:200].replace("\n", " ")}
+            for m in db.messages().find(
+                {"hashtags": tag},
+                {"tg_link": 1, "username": 1, "display_name": 1, "date": 1, "text": 1}
+            ).sort("date", -1)]
+
+    def _qlink(src_id):
+        if not src_id:
+            return ""
+        mm = db.messages().find_one({"_id": src_id}, {"tg_link": 1})
+        return mm.get("tg_link", "") if mm else ""
+
+    cov_cats = {
+        "classic_only": ("Анкета Мрійника",
+                         {"questionnaire_src_id": {"$exists": True},
+                          "questionnaire_adult_src_id": {"$exists": False}}),
+        "adult_only": ("Анкета дорослого",
+                       {"questionnaire_adult_src_id": {"$exists": True},
+                        "questionnaire_src_id": {"$exists": False}}),
+        "both": ("Обидві анкети",
+                 {"questionnaire_src_id": {"$exists": True},
+                  "questionnaire_adult_src_id": {"$exists": True}}),
+    }
+    coverage_users = {}
+    for k, (label, q) in cov_cats.items():
+        rows = []
+        for u in db.users().find(q):
+            links = []
+            if u.get("questionnaire_src_id"):
+                links.append({"t": "Мрійника", "href": _qlink(u["questionnaire_src_id"])})
+            if u.get("questionnaire_adult_src_id"):
+                links.append({"t": "Дорослого", "href": _qlink(u["questionnaire_adult_src_id"])})
+            rows.append({"user": (u.get("usernames") or [""])[0],
+                         "display": (u.get("display_names") or [""])[0],
+                         "links": links})
+        coverage_users[k] = {"label": label, "users": rows}
+
     return {
         "group": grp.get("title", ""), "username": grp.get("username", ""),
         "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
@@ -77,6 +123,8 @@ def _gather() -> dict:
         "coverage": {"classic_only": classic_only, "adult_only": adult_only,
                      "both": both, "with_q": classic_only + adult_only + both},
         "graph": gpreview,
+        "hashtag_posts": hashtag_posts,
+        "coverage_users": coverage_users,
     }
 
 
@@ -122,7 +170,7 @@ def _timeline(monthly) -> str:
     return "".join(s)
 
 
-def _hbars(data, label, val, color) -> str:
+def _hbars(data, label, val, color, click_kind=None) -> str:
     W, rowH = 440, 26
     P = {"t": 6, "r": 58, "l": 152}
     H = P["t"] + 6 + len(data) * rowH
@@ -134,31 +182,37 @@ def _hbars(data, label, val, color) -> str:
         w = max(2, val(d) / mx * iw)
         lab = label(d)
         disp = lab if len(lab) <= 20 else lab[:19] + "…"
+        # When clickable, a transparent full-row hit target carries the data attr.
+        clk = f' data-key="{_esc(lab)}" class="clickable"' if click_kind else ""
         s.append(f'<text x="{P["l"]-10}" y="{y+h/2+4:.1f}" text-anchor="end" class="blab">{_esc(disp)}</text>')
         s.append(f'<rect x="{P["l"]}" y="{y}" width="{w:.1f}" height="{h}" rx="4" fill="{color}">'
                  f'<title>{_esc(lab)}: {_fmt(val(d))}</title></rect>')
         s.append(f'<text x="{P["l"]+w+8:.1f}" y="{y+h/2+4:.1f}" class="val">{_fmt(val(d))}</text>')
+        if click_kind:
+            s.append(f'<rect x="0" y="{P["t"]+i*rowH}" width="{W}" height="{rowH}" '
+                     f'fill="transparent"{clk}><title>{_esc(lab)}: показати пости</title></rect>')
     s.append("</svg>")
     return "".join(s)
 
 
 def _coverage(cov) -> str:
-    segs = [("Мрійника", cov["classic_only"], "var(--s1)"),
-            ("Дорослого", cov["adult_only"], "var(--s2)"),
-            ("Обидві", cov["both"], "var(--s3)")]
-    tot = sum(v for _, v, _ in segs) or 1
+    segs = [("classic_only", "Мрійника", cov["classic_only"], "var(--s1)"),
+            ("adult_only", "Дорослого", cov["adult_only"], "var(--s2)"),
+            ("both", "Обидві", cov["both"], "var(--s3)")]
+    tot = sum(v for _, _, v, _ in segs) or 1
     W, H, P = 440, 60, 10
     iw = W - 2 * P
     s = [_svg(W, H)]
     x = P
-    for name, v, col in segs:
+    for key, name, v, col in segs:
         w = v / tot * iw
         gap = 2 if x > P else 0
-        s.append(f'<rect x="{x+gap:.1f}" y="16" width="{max(0,w-gap):.1f}" height="28" rx="4" fill="{col}">'
-                 f'<title>{name}: {v}</title></rect>')
+        s.append(f'<rect x="{x+gap:.1f}" y="16" width="{max(0,w-gap):.1f}" height="28" rx="4" '
+                 f'fill="{col}" data-cov="{key}" class="clickable">'
+                 f'<title>{name}: {v} — показати учасників</title></rect>')
         if w > 26:
             s.append(f'<text x="{x+w/2:.1f}" y="34" text-anchor="middle" fill="var(--surface)" '
-                     f'font-size="13" font-weight="700">{v}</text>')
+                     f'font-size="13" font-weight="700" pointer-events="none">{v}</text>')
         x += w
     s.append("</svg>")
     return "".join(s)
@@ -240,6 +294,16 @@ svg{display:block;width:100%;height:auto;overflow:visible}
 .blab{fill:var(--ink);font-size:12px}.foot{color:var(--muted);font-size:.75rem;margin-top:8px}
 .empty{color:var(--muted);padding:40px;text-align:center}
 circle:hover{filter:brightness(1.15)}rect:hover{filter:brightness(1.08)}
+.clickable{cursor:pointer}
+#detail-body{max-height:460px;overflow-y:auto;display:flex;flex-direction:column;gap:3px}
+a.post{display:block;text-decoration:none;color:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--border)}
+a.post:hover{background:var(--plane)}
+.post-meta{display:block;font-size:.72rem;color:var(--muted);margin-bottom:2px;font-variant-numeric:tabular-nums}
+.post-text{display:block;font-size:.85rem;color:var(--ink2)}
+.covrow{display:flex;gap:10px;align-items:center;padding:7px 8px;border-bottom:1px solid var(--border);font-size:.85rem}
+.covrow a{color:var(--s1);text-decoration:none;font-size:.78rem;white-space:nowrap}
+.covrow a:hover{text-decoration:underline}
+.hint{color:var(--muted);font-size:.85rem}
 </style></head><body>
 <h1>Craftorium — огляд зібраних даних</h1>
 <div class="sub">__SUB__</div>
@@ -254,6 +318,40 @@ circle:hover{filter:brightness(1.15)}rect:hover{filter:brightness(1.08)}
 <div class="foot">З __ACTIVE__ активних учасників анкету заповнили лише __WITHQ__ — решта переважно спілкуються.</div></div>
 <div class="card"><h2>Граф: мрії → теми → повідомлення __GUSER__</h2>__GRAPH__<div class="legend">__GLEG__</div></div>
 </div>
+<div class="card"><h2 id="detail-h">Деталі</h2>
+<div id="detail-body"><div class="hint">Клікніть стовпчик у «Хештеги» або сегмент у «Покриття анкетами», щоб побачити відповідні пости.</div></div></div>
+<script id="detail-data" type="application/json">__DETAIL__</script>
+<script>
+(function(){
+  var D = JSON.parse(document.getElementById('detail-data').textContent);
+  var h = document.getElementById('detail-h'), body = document.getElementById('detail-body');
+  function esc(s){return (s||'').replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+  function openTag(tag){
+    var posts = (D.hashtag_posts||{})[tag] || [];
+    h.textContent = tag + ' — ' + posts.length + ' постів';
+    body.innerHTML = posts.length ? posts.map(function(p){
+      return '<a class="post" href="'+esc(p.link)+'" target="_blank" rel="noopener">'
+        +'<span class="post-meta">'+esc(p.date)+' · '+esc(p.user)+'</span>'
+        +'<span class="post-text">'+esc(p.text)+'</span></a>';}).join('') : '<div class="hint">нема постів</div>';
+    document.getElementById('detail-h').scrollIntoView({behavior:'smooth',block:'nearest'});
+  }
+  function openCov(key){
+    var info = (D.coverage_users||{})[key] || {label:key, users:[]};
+    h.textContent = info.label + ' — ' + info.users.length + ' учасників';
+    body.innerHTML = info.users.length ? info.users.map(function(u){
+      var links = (u.links||[]).map(function(l){return '<a href="'+esc(l.href)+'" target="_blank" rel="noopener">'+esc(l.t)+' ↗</a>';}).join(' · ');
+      var name = esc(u.user||'') || esc(u.display||'—');
+      var disp = (u.user && u.display) ? ' <span class="post-meta" style="display:inline">'+esc(u.display)+'</span>' : '';
+      return '<div class="covrow"><span style="flex:1">'+name+disp+'</span>'+links+'</div>';}).join('') : '<div class="hint">нема</div>';
+    document.getElementById('detail-h').scrollIntoView({behavior:'smooth',block:'nearest'});
+  }
+  document.querySelectorAll('[data-key]').forEach(function(e){e.addEventListener('click',function(){openTag(e.getAttribute('data-key'));});});
+  document.querySelectorAll('[data-cov]').forEach(function(e){e.addEventListener('click',function(){openCov(e.getAttribute('data-cov'));});});
+  var hsh = decodeURIComponent((location.hash||'').replace(/^#/,''));
+  if(hsh.indexOf('tag=')===0) openTag(hsh.slice(4));
+  else if(hsh.indexOf('cov=')===0) openCov(hsh.slice(4));
+})();
+</script>
 </body></html>"""
 
 
@@ -283,13 +381,16 @@ def build(out_path) -> dict:
             .replace("__KPIS__", kpis)
             .replace("__TIMELINE__", _timeline(d["monthly"]))
             .replace("__SENDERS__", _hbars(d["top_senders"], lambda x: x["u"], lambda x: x["n"], "var(--s1)"))
-            .replace("__TAGS__", _hbars(d["hashtags"], lambda x: x["t"], lambda x: x["n"], "var(--s2)"))
+            .replace("__TAGS__", _hbars(d["hashtags"], lambda x: x["t"], lambda x: x["n"], "var(--s2)", click_kind="tag"))
             .replace("__COVERAGE__", _coverage(d["coverage"]))
             .replace("__COVLEG__", covleg)
             .replace("__ACTIVE__", str(d["active"]))
             .replace("__WITHQ__", str(d["coverage"]["with_q"]))
             .replace("__GRAPH__", _graph(d["graph"]))
             .replace("__GLEG__", gleg)
-            .replace("__GUSER__", guser))
+            .replace("__GUSER__", guser)
+            .replace("__DETAIL__", json.dumps(
+                {"hashtag_posts": d["hashtag_posts"], "coverage_users": d["coverage_users"]},
+                ensure_ascii=False).replace("</", "<\\/")))
     Path(out_path).write_text(page, encoding="utf-8")
     return d

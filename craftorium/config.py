@@ -27,7 +27,9 @@ AI_CACHE_FILE = Path(os.environ.get("AI_CACHE_FILE", "ai_verdict_cache.json"))
 
 # ---------- Domain constants ----------
 HASHTAG = "#знайомство"
+ADULT_HASHTAG = "#дорослий"
 
+# ----- Classic "Анкета Мрійника" (Dreamer's Questionnaire) -----
 # The 9 questionnaire fields, in post/document order.
 STEP_KEYS = [
     "q1_name", "q2_superhero", "q3_holiday", "q4_sabbatical",
@@ -36,6 +38,18 @@ STEP_KEYS = [
 
 # Aspiration-bearing answers that become discrete `dream_goals` graph nodes.
 GOAL_KEYS = ["q4_sabbatical", "q5_million", "q8_dream", "q9_billion"]
+
+# ----- "Анкета дорослого" (numbered adult questionnaire, tagged #дорослий) -----
+# Fields 0-9 (+ 5-1) in post order.
+ADULT_STEP_KEYS = [
+    "a0_name", "a1_superpower", "a2_birthdate", "a3_improve", "a4_buy",
+    "a5_sell", "a5_1_gift", "a6_material_goal", "a7_social_goal", "a9_spiritual_goal",
+]
+
+# Aspiration-bearing adult answers that become `dream_goals` nodes.
+ADULT_GOAL_KEYS = [
+    "a3_improve", "a4_buy", "a6_material_goal", "a7_social_goal", "a9_spiritual_goal",
+]
 
 # Batching / pacing knobs.
 FLUSH_INTERVAL = int(os.environ.get("FLUSH_INTERVAL", "200"))

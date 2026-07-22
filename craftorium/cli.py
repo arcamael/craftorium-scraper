@@ -118,6 +118,7 @@ def cmd_profile(args) -> None:
         "last_seen": user.get("last_seen"),
         "message_count": msg_count,
         "questionnaire": user.get("questionnaire"),
+        "questionnaire_adult": user.get("questionnaire_adult"),
         "dream_goals": user.get("dream_goals", []),
         "topics": [
             {"label": t.get("label"), "summary": t.get("summary"),
@@ -150,6 +151,8 @@ def cmd_stats(_args) -> None:
             "users": db.users().count_documents({}),
             "questionnaires": db.users().count_documents(
                 {"questionnaire_src_id": {"$exists": True}}),
+            "questionnaires_adult": db.users().count_documents(
+                {"questionnaire_adult_src_id": {"$exists": True}}),
             "topics": db.topics().count_documents({}),
             "edges": db.edges().count_documents({}),
         },

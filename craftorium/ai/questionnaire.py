@@ -112,14 +112,101 @@ def analyze(text: str) -> dict | None:
     return answers
 
 
-def derive_dream_goals(questionnaire: dict) -> list[dict]:
-    """Split aspiration-bearing answers into discrete, addressable graph nodes.
+# ---------- Adult questionnaire ("Анкета дорослого", tagged #дорослий) ----------
 
-    goal_id is stable per (source question) so re-runs update rather than duplicate.
+ADULT_STEP_KEYS = config.ADULT_STEP_KEYS
+
+_ADULT_SYSTEM_PROMPT = """You analyze Ukrainian-language Telegram posts for the "Анкета дорослого" — a numbered adult self-introduction questionnaire used in the Craftorium community (distinct from the "Анкета Мрійника"). It is usually tagged #дорослий.
+
+The fields, by their numbered markers in the post:
+0)   a0_name          — "Власне Ім'я / Ім'я Батька / Ім'я Роду / Династії" (own name, father's name, family/dynasty name)
+1)   a1_superpower    — "Супер сила / талант" (their superpower or talent)
+2)   a2_birthdate     — "Дата Народження" (date of birth)
+3)   a3_improve       — "Яку якість характеру хочете покращити?" (character quality they want to improve)
+4)   a4_buy           — "Що хочете купити найближчим часом?" (what they want to buy soon)
+5)   a5_sell          — "Що хочете продати?" (what they want to sell)
+5-1) a5_1_gift        — "Що хочете подарувати (служіння)?" (what they want to gift / their service)
+6)   a6_material_goal — "Висока мета (Матеріальна ціль)" (high material goal / life aims)
+7)   a7_social_goal   — "Висока соціальна ціль" (high social goal — what they'd give society)
+9)   a9_spiritual_goal— "Духовна ціль" (spiritual goal)
+
+Decide `is_anketa_dorosloho`: TRUE if and only if the post is this numbered adult questionnaire — i.e. it presents numbered fields addressing at least field 0 (a name) AND field 1 (a superpower/talent). It need not contain every field.
+
+If TRUE, extract the user's response to each field. Posts echo the question label before the answer — extract only the user's response, not the echoed label. Trim hashtags and links. Use an empty string for any field with no response (e.g. field 8 is non-standard and ignored; if a numbered field is absent, leave it empty).
+
+If FALSE, set every field to an empty string."""
+
+_ADULT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "is_anketa_dorosloho": {"type": "boolean"},
+        **{key: {"type": "string"} for key in ADULT_STEP_KEYS},
+    },
+    "required": ["is_anketa_dorosloho", *ADULT_STEP_KEYS],
+    "additionalProperties": False,
+}
+
+
+def analyze_adult(text: str) -> dict | None:
+    """Return dict of a0..a9 answers if `text` is Анкета дорослого, else None.
+
+    Cached on disk under an ``adult:`` key namespace so it never collides with the
+    classic analyzer's verdict for the same text.
     """
+    cache = _load_ai_cache()
+    key = "adult:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if key in cache:
+        cached = cache[key]
+        if cached is None:
+            return None
+        if isinstance(cached, dict):
+            return {k: cached.get(k, "") for k in ADULT_STEP_KEYS}
+
+    response = _get_ai_client().messages.create(
+        model=config.AI_MODEL,
+        max_tokens=4096,
+        system=[{
+            "type": "text",
+            "text": _ADULT_SYSTEM_PROMPT,
+            "cache_control": {"type": "ephemeral"},
+        }],
+        messages=[{"role": "user", "content": text}],
+        output_config={"format": {"type": "json_schema", "schema": _ADULT_SCHEMA}},
+    )
+    text_block = next((b.text for b in response.content if b.type == "text"), "")
+    parsed = json.loads(text_block)
+
+    if not parsed.get("is_anketa_dorosloho"):
+        cache[key] = None
+        _save_ai_cache()
+        return None
+
+    answers = {k: parsed.get(k, "") for k in ADULT_STEP_KEYS}
+    cache[key] = answers
+    _save_ai_cache()
+    return answers
+
+
+# ---------- dream_goals derivation (shared across both formats) ----------
+
+def _goals_from(answers: dict | None, goal_keys: list[str]) -> list[dict]:
     goals = []
-    for qkey in config.GOAL_KEYS:
-        text = (questionnaire or {}).get(qkey, "").strip()
+    for key in goal_keys:
+        text = (answers or {}).get(key, "").strip()
         if text:
-            goals.append({"goal_id": qkey, "source_q": qkey, "text": text})
+            goals.append({"goal_id": key, "source_q": key, "text": text})
     return goals
+
+
+def derive_dream_goals(questionnaire: dict) -> list[dict]:
+    """Classic-format goals. Kept for backward compatibility."""
+    return _goals_from(questionnaire, config.GOAL_KEYS)
+
+
+def build_dream_goals(classic: dict | None, adult: dict | None) -> list[dict]:
+    """Union of dream-goal nodes across both questionnaire formats.
+
+    goal_ids are namespaced (``q*`` classic, ``a*`` adult) so they never collide.
+    """
+    return (_goals_from(classic, config.GOAL_KEYS)
+            + _goals_from(adult, config.ADULT_GOAL_KEYS))

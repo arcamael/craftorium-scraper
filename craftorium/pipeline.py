@@ -116,30 +116,48 @@ async def ingest(group: dict, full: bool = False, limit: int | None = None) -> d
 # Stage 2: questionnaire
 # ======================================================================
 
+def _refresh_dream_goals(user_id) -> None:
+    """Recompute dream_goals as the union across whatever formats the user has."""
+    u = db.users().find_one({"_id": user_id},
+                            {"questionnaire": 1, "questionnaire_adult": 1}) or {}
+    goals = questionnaire.build_dream_goals(u.get("questionnaire"), u.get("questionnaire_adult"))
+    db.users().update_one({"_id": user_id}, {"$set": {"dream_goals": goals}})
+
+
 def _store_questionnaire(user_id, src_msg_id: str, answers: dict) -> None:
     db.users().update_one(
         {"_id": user_id},
-        {"$set": {
-            "questionnaire": answers,
-            "questionnaire_src_id": src_msg_id,
-            "dream_goals": questionnaire.derive_dream_goals(answers),
-            "questionnaire_updated_at": _now(),
-        }},
+        {"$set": {"questionnaire": answers,
+                  "questionnaire_src_id": src_msg_id,
+                  "questionnaire_updated_at": _now()}},
         upsert=True,
     )
+    _refresh_dream_goals(user_id)
 
 
-def _done_user_ids(group_id: int | None) -> set:
-    q = {"questionnaire_src_id": {"$exists": True}}
-    return {u["_id"] for u in db.users().find(q, {"_id": 1})}
+def _store_adult(user_id, src_msg_id: str, answers: dict) -> None:
+    db.users().update_one(
+        {"_id": user_id},
+        {"$set": {"questionnaire_adult": answers,
+                  "questionnaire_adult_src_id": src_msg_id,
+                  "questionnaire_adult_updated_at": _now()}},
+        upsert=True,
+    )
+    _refresh_dream_goals(user_id)
+
+
+def _done_ids(field: str) -> set:
+    return {u["_id"] for u in db.users().find({field: {"$exists": True}}, {"_id": 1})}
 
 
 def run_questionnaire(group_id: int | None = None, user_id=None) -> dict:
-    """Extract questionnaires for users that don't have one yet."""
-    done = _done_user_ids(group_id)
+    """Extract both questionnaire formats for users that don't have them yet."""
+    counts = {"analyzed": 0, "matched": 0, "adult_analyzed": 0, "adult_matched": 0}
+
+    # ----- Classic "Анкета Мрійника" (#знайомство) -----
+    done = _done_ids("questionnaire_src_id")
     if user_id is not None:
         done.discard(user_id)
-    counts = {"analyzed": 0, "matched": 0}
 
     base = {"hashtags": config.HASHTAG}
     if group_id is not None:
@@ -147,7 +165,6 @@ def run_questionnaire(group_id: int | None = None, user_id=None) -> dict:
     if user_id is not None:
         base["sender_id"] = user_id
 
-    # Primary path: posts that carry #знайомство directly.
     for m in db.messages().find(base).sort("date", 1):
         sid = m.get("sender_id")
         if not sid or sid in done:
@@ -178,7 +195,30 @@ def run_questionnaire(group_id: int | None = None, user_id=None) -> dict:
             done.add(sid)
             counts["matched"] += 1
 
-    print(f"[questionnaire] analyzed={counts['analyzed']} matched={counts['matched']}")
+    # ----- Adult "Анкета дорослого" (#дорослий) -----
+    done_a = _done_ids("questionnaire_adult_src_id")
+    if user_id is not None:
+        done_a.discard(user_id)
+
+    base_a = {"hashtags": config.ADULT_HASHTAG}
+    if group_id is not None:
+        base_a["group_id"] = group_id
+    if user_id is not None:
+        base_a["sender_id"] = user_id
+
+    for m in db.messages().find(base_a).sort("date", 1):
+        sid = m.get("sender_id")
+        if not sid or sid in done_a:
+            continue
+        counts["adult_analyzed"] += 1
+        answers = questionnaire.analyze_adult(m["text"])
+        if answers:
+            _store_adult(sid, m["_id"], answers)
+            done_a.add(sid)
+            counts["adult_matched"] += 1
+
+    print(f"[questionnaire] mriynyk: analyzed={counts['analyzed']} matched={counts['matched']} "
+          f"| dorosliy: analyzed={counts['adult_analyzed']} matched={counts['adult_matched']}")
     return counts
 
 

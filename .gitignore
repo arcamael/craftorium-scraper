@@ -8,4 +8,7 @@ last_run.json
 __pycache__/
 *.pyc
 ai_verdict_cache.json
+topics_cache.json
+ai_pending.jsonl
+ai_results.jsonl
 dashboard.html

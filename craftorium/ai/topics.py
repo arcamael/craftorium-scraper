@@ -8,11 +8,13 @@ Messages are passed to the model by *index* (0..n-1); this module maps indices b
 durable message ids before returning, so callers only ever deal in real ids.
 """
 
+import hashlib
 import json
 
 import anthropic
 
 from craftorium import config
+from craftorium.ai import queue
 
 _SYSTEM_PROMPT = """You cluster a single Telegram user's messages into semantic TOPICS (recurring themes of what they talk about or do), for a system that tracks whether the user is taking steps toward their stated life dreams.
 
@@ -69,6 +71,22 @@ _OUTPUT_SCHEMA = {
 }
 
 _client: anthropic.Anthropic | None = None
+_cache: dict | None = None
+
+
+def _load_cache() -> dict:
+    global _cache
+    if _cache is None:
+        _cache = (json.loads(config.TOPICS_CACHE_FILE.read_text(encoding="utf-8"))
+                  if config.TOPICS_CACHE_FILE.exists() else {})
+    return _cache
+
+
+def cache_set(key: str, result) -> None:
+    cache = _load_cache()
+    cache[key] = result
+    config.TOPICS_CACHE_FILE.write_text(
+        json.dumps(cache, ensure_ascii=False), encoding="utf-8")
 
 
 def _get_client() -> anthropic.Anthropic:
@@ -107,13 +125,27 @@ def cluster(existing_topics: list[dict], dream_goals: list[dict],
     if not messages:
         return []
 
+    content = _build_user_content(existing_topics, dream_goals, messages)
+    key = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    cache = _load_cache()
+    if key in cache:
+        return cache[key]
+
+    if config.offline():
+        # Offline results reference message ids directly (no index mapping needed).
+        queue.defer("topics", key, {
+            "existing_topics": existing_topics,
+            "dream_goals": dream_goals,
+            "messages": [{"id": m["id"], "text": m["text"], "context": m.get("context", "")}
+                         for m in messages],
+        })  # raises AIDeferred
+
     response = _get_client().messages.create(
         model=config.TOPIC_MODEL,
         max_tokens=8192,
         system=[{"type": "text", "text": _SYSTEM_PROMPT,
                  "cache_control": {"type": "ephemeral"}}],
-        messages=[{"role": "user",
-                   "content": _build_user_content(existing_topics, dream_goals, messages)}],
+        messages=[{"role": "user", "content": content}],
         output_config={"format": {"type": "json_schema", "schema": _OUTPUT_SCHEMA}},
     )
     text_block = next((b.text for b in response.content if b.type == "text"), "")
@@ -141,4 +173,5 @@ def cluster(existing_topics: list[dict], dream_goals: list[dict],
             "related_goal_ids": list(t.get("related_goal_ids", [])),
             "progress": progress,
         })
+    cache_set(key, updates)
     return updates

@@ -10,6 +10,7 @@ import json
 import anthropic
 
 from craftorium import config
+from craftorium.ai import queue
 
 STEP_KEYS = config.STEP_KEYS
 
@@ -72,6 +73,13 @@ def _save_ai_cache() -> None:
         config.AI_CACHE_FILE.write_text(json.dumps(_ai_cache, indent=2, ensure_ascii=False))
 
 
+def cache_set(key: str, result) -> None:
+    """Write an imported offline result into the verdict cache (both formats share it)."""
+    cache = _load_ai_cache()
+    cache[key] = result
+    _save_ai_cache()
+
+
 def analyze(text: str) -> dict | None:
     """Return dict of q1..q9_billion answers if `text` is Анкета Мрійника, else None.
 
@@ -86,6 +94,9 @@ def analyze(text: str) -> dict | None:
             return None
         if isinstance(cached, dict):
             return {k: cached.get(k, "") for k in STEP_KEYS}
+
+    if config.offline():
+        queue.defer("questionnaire", key, {"text": text})  # raises AIDeferred
 
     response = _get_ai_client().messages.create(
         model=config.AI_MODEL,
@@ -161,6 +172,9 @@ def analyze_adult(text: str) -> dict | None:
             return None
         if isinstance(cached, dict):
             return {k: cached.get(k, "") for k in ADULT_STEP_KEYS}
+
+    if config.offline():
+        queue.defer("adult", key, {"text": text})  # raises AIDeferred
 
     response = _get_ai_client().messages.create(
         model=config.AI_MODEL,

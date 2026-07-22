@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pymongo import ReplaceOne, UpdateOne
 
 from craftorium import config, db, graph
-from craftorium.ai import questionnaire, topics as topics_ai
+from craftorium.ai import questionnaire, queue, topics as topics_ai
 from craftorium.telegram import (
     SenderResolver, build_message_doc, make_client,
 )
@@ -152,7 +152,8 @@ def _done_ids(field: str) -> set:
 
 def run_questionnaire(group_id: int | None = None, user_id=None) -> dict:
     """Extract both questionnaire formats for users that don't have them yet."""
-    counts = {"analyzed": 0, "matched": 0, "adult_analyzed": 0, "adult_matched": 0}
+    counts = {"analyzed": 0, "matched": 0, "adult_analyzed": 0, "adult_matched": 0,
+              "deferred": 0}
 
     # ----- Classic "Анкета Мрійника" (#знайомство) -----
     done = _done_ids("questionnaire_src_id")
@@ -170,7 +171,11 @@ def run_questionnaire(group_id: int | None = None, user_id=None) -> dict:
         if not sid or sid in done:
             continue
         counts["analyzed"] += 1
-        answers = questionnaire.analyze(m["text"])
+        try:
+            answers = questionnaire.analyze(m["text"])
+        except queue.AIDeferred:
+            counts["deferred"] += 1
+            continue
         if answers:
             _store_questionnaire(sid, m["_id"], answers)
             done.add(sid)
@@ -189,7 +194,11 @@ def run_questionnaire(group_id: int | None = None, user_id=None) -> dict:
         if not sid or sid in done or (user_id is not None and sid != user_id):
             continue
         counts["analyzed"] += 1
-        answers = questionnaire.analyze(parent["text"])
+        try:
+            answers = questionnaire.analyze(parent["text"])
+        except queue.AIDeferred:
+            counts["deferred"] += 1
+            continue
         if answers:
             _store_questionnaire(sid, parent["_id"], answers)
             done.add(sid)
@@ -211,14 +220,21 @@ def run_questionnaire(group_id: int | None = None, user_id=None) -> dict:
         if not sid or sid in done_a:
             continue
         counts["adult_analyzed"] += 1
-        answers = questionnaire.analyze_adult(m["text"])
+        try:
+            answers = questionnaire.analyze_adult(m["text"])
+        except queue.AIDeferred:
+            counts["deferred"] += 1
+            continue
         if answers:
             _store_adult(sid, m["_id"], answers)
             done_a.add(sid)
             counts["adult_matched"] += 1
 
-    print(f"[questionnaire] mriynyk: analyzed={counts['analyzed']} matched={counts['matched']} "
-          f"| dorosliy: analyzed={counts['adult_analyzed']} matched={counts['adult_matched']}")
+    msg = (f"[questionnaire] mriynyk: analyzed={counts['analyzed']} matched={counts['matched']} "
+           f"| dorosliy: analyzed={counts['adult_analyzed']} matched={counts['adult_matched']}")
+    if counts["deferred"]:
+        msg += f" | DEFERRED to offline queue: {counts['deferred']}"
+    print(msg)
     return counts
 
 
@@ -309,13 +325,44 @@ def run_topics(group_id: int | None = None, user_id=None, refresh: bool = False)
     ``refresh=True`` re-clusters a user from scratch (drops existing topics and ignores
     the watermark) — use it after a user's dream_goals change so topics get re-linked.
     """
-    counts = {"users": 0, "messages": 0, "topics_touched": 0}
+    counts = {"users": 0, "messages": 0, "topics_touched": 0, "deferred": 0}
     touched_users = []
+    offline = config.offline()
 
     for uid in _target_user_ids(group_id, user_id):
         user = db.users().find_one({"_id": uid})
         if not user:
             continue
+
+        if offline:
+            # Offline path: one clustering call over the user's whole (capped) history,
+            # replacing their topics on apply. Avoids the API path's cross-batch state,
+            # which can't be reproduced deterministically for offline caching.
+            all_msgs = [m for m in db.messages().find({"sender_id": uid}).sort("date", 1)
+                        if _is_substantive(m.get("text", ""))][:config.TOPIC_MAX_MESSAGES]
+            if not all_msgs:
+                continue
+            payload = [{"id": m["_id"], "text": m["text"], "context": _reply_context(m)}
+                       for m in all_msgs]
+            try:
+                updates = topics_ai.cluster([], user.get("dream_goals", []), payload)
+            except queue.AIDeferred:
+                counts["deferred"] += 1
+                continue
+            db.topics().delete_many({"user_id": uid})
+            msg_dates = {m["_id"]: m.get("date") for m in all_msgs}
+            for upd in updates:
+                _apply_topic_update(uid, group_id, upd, msg_dates, {})
+                counts["topics_touched"] += 1
+            dates = [m.get("date") for m in all_msgs if m.get("date")]
+            db.users().update_one({"_id": uid},
+                                  {"$set": {"last_topic_at": max(dates) if dates else None}})
+            counts["users"] += 1
+            counts["messages"] += len(all_msgs)
+            touched_users.append(uid)
+            continue
+
+        # ---- API path: incremental, multi-batch ----
         if refresh:
             db.topics().delete_many({"user_id": uid})
         marker = None if refresh else user.get("last_topic_at")
@@ -360,8 +407,11 @@ def run_topics(group_id: int | None = None, user_id=None, refresh: bool = False)
         counts["messages"] += len(new_msgs)
         touched_users.append(uid)
 
-    print(f"[topics] users={counts['users']} messages={counts['messages']} "
-          f"topics_touched={counts['topics_touched']}")
+    msg = (f"[topics] users={counts['users']} messages={counts['messages']} "
+           f"topics_touched={counts['topics_touched']}")
+    if counts["deferred"]:
+        msg += f" | DEFERRED to offline queue: {counts['deferred']}"
+    print(msg)
     counts["touched_users"] = touched_users
     return counts
 

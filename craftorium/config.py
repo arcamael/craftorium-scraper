@@ -24,6 +24,19 @@ AI_MODEL = os.environ.get("AI_MODEL", "claude-haiku-4-5")
 # Topic clustering is a harder task than questionnaire extraction; allow a stronger model.
 TOPIC_MODEL = os.environ.get("TOPIC_MODEL", os.environ.get("AI_MODEL", "claude-sonnet-5"))
 AI_CACHE_FILE = Path(os.environ.get("AI_CACHE_FILE", "ai_verdict_cache.json"))
+TOPICS_CACHE_FILE = Path(os.environ.get("TOPICS_CACHE_FILE", "topics_cache.json"))
+
+# AI provider:
+#   "api"     — call the Anthropic API (needs ANTHROPIC_API_KEY). Used by the daily cron.
+#   "offline" — defer AI work to a local queue for Claude Code to analyze (no API, no cost).
+# Defaults to offline when no key is set, so the API is never hit unless explicitly enabled.
+AI_PROVIDER = os.environ.get("AI_PROVIDER", "api" if ANTHROPIC_API_KEY else "offline")
+AI_PENDING_FILE = Path(os.environ.get("AI_PENDING_FILE", "ai_pending.jsonl"))
+AI_RESULTS_FILE = Path(os.environ.get("AI_RESULTS_FILE", "ai_results.jsonl"))
+
+
+def offline() -> bool:
+    return AI_PROVIDER == "offline" or not ANTHROPIC_API_KEY
 
 # ---------- Domain constants ----------
 HASHTAG = "#знайомство"

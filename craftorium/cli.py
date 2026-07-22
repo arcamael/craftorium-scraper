@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from craftorium import config, dashboard, db, graph, pipeline
+from craftorium.ai import queue, questionnaire, topics as topics_ai
 from craftorium.telegram import make_client
 
 
@@ -149,6 +150,45 @@ def cmd_dashboard(args) -> None:
     print(f"  open it in a browser:  file://{Path(args.out).resolve()}")
 
 
+def cmd_ai_status(_args) -> None:
+    by_kind = queue.counts_by_kind()
+    total = sum(by_kind.values())
+    print(f"AI provider: {config.AI_PROVIDER}"
+          f"{'  (no ANTHROPIC_API_KEY set)' if not config.ANTHROPIC_API_KEY else ''}")
+    print(f"pending requests: {total}  {by_kind or ''}")
+    print(f"  pending file: {config.AI_PENDING_FILE.resolve()}")
+    print(f"  results file: {config.AI_RESULTS_FILE.resolve()}"
+          f"  ({'present' if config.AI_RESULTS_FILE.exists() else 'not yet written'})")
+    if total:
+        print("\nnext: have Claude Code analyze the pending file into a results JSONL "
+              "(one {\"kind\",\"key\",\"result\"} per line), then run: "
+              "python -m craftorium import-results")
+
+
+def cmd_import_results(args) -> None:
+    if args.file:
+        config.AI_RESULTS_FILE = Path(args.file)
+    resolved: set = set()
+    q = a = t = 0
+    for r in queue.results():
+        kind, key, result = r["kind"], r["key"], r.get("result")
+        if kind in ("questionnaire", "adult"):
+            questionnaire.cache_set(key, result)
+            q += kind == "questionnaire"
+            a += kind == "adult"
+        elif kind == "topics":
+            topics_ai.cache_set(key, result)
+            t += 1
+        else:
+            continue
+        resolved.add(key)
+    remaining = queue.prune(resolved)
+    print(f"[import-results] imported questionnaire={q} adult={a} topics={t} "
+          f"| pending remaining={remaining}")
+    print("next: re-run the same stage(s) — they will hit the cache and write to Mongo "
+          "with no API calls.")
+
+
 def cmd_stats(_args) -> None:
     stats = {
         "db": config.MONGODB_DB,
@@ -220,6 +260,13 @@ def build_parser() -> argparse.ArgumentParser:
     dash = sub.add_parser("dashboard", help="render the local HTML overview dashboard")
     dash.add_argument("--out", default="dashboard.html", help="output HTML path")
     dash.set_defaults(func=cmd_dashboard)
+
+    sub.add_parser("ai-status", help="show AI provider + offline queue status").set_defaults(
+        func=cmd_ai_status)
+
+    ir = sub.add_parser("import-results", help="import offline AI results into the caches")
+    ir.add_argument("--file", default=None, help="results JSONL (default: ai_results.jsonl)")
+    ir.set_defaults(func=cmd_import_results)
 
     sub.add_parser("stats", help="print DB counts").set_defaults(func=cmd_stats)
     return p

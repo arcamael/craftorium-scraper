@@ -29,11 +29,14 @@ def _gather() -> dict:
         {"$match": {"date": {"$ne": None}}},
         {"$group": {"_id": {"$dateToString": {"format": "%Y-%m", "date": "$date"}}, "n": {"$sum": 1}}},
         {"$sort": {"_id": 1}}])]
-    top_senders = [{"u": (r["u"] or str(r["_id"])).lstrip("@"), "n": r["n"]}
+    all_senders = [{"uid": str(r["_id"]),
+                    "u": (r["u"] or str(r["_id"])).lstrip("@"),
+                    "handle": r["u"] or str(r["_id"]),
+                    "n": r["n"]}
                    for r in db.messages().aggregate([
         {"$match": {"sender_id": {"$ne": None}}},
         {"$group": {"_id": "$sender_id", "n": {"$sum": 1}, "u": {"$last": "$username"}}},
-        {"$sort": {"n": -1}}, {"$limit": 12}])]
+        {"$sort": {"n": -1}}])]
     hashtags = [{"t": r["_id"], "n": r["n"]} for r in db.messages().aggregate([
         {"$unwind": "$hashtags"},
         {"$group": {"_id": "$hashtags", "n": {"$sum": 1}}},
@@ -65,6 +68,14 @@ def _gather() -> dict:
         g = graph.export_user(duid)
         gpreview = {"nodes": g["nodes"], "links": g["links"],
                     "user": (duser.get("usernames") or [str(duid)])[0]}
+
+    # Pre-render a compact graph for every member who has one (edges exist), so clicking
+    # a member in the participants list can swap the graph panel with no runtime rendering.
+    member_graphs = {}
+    for guid in db.edges().distinct("user_id"):
+        mg = graph.export_user(guid)
+        if mg["nodes"]:
+            member_graphs[str(guid)] = _graph(mg, W=520, H=400)
 
     # Drill-down data: posts per hashtag, and the users behind each coverage segment.
     hashtag_posts = {}
@@ -119,7 +130,8 @@ def _gather() -> dict:
         "kpi": {"messages": db.messages().count_documents({}), "users": total_users,
                 "q_classic": classic_only + both, "q_adult": adult_only + both,
                 "months": len(monthly), "topics": db.topics().count_documents({})},
-        "monthly": monthly, "top_senders": top_senders, "hashtags": hashtags,
+        "monthly": monthly, "all_senders": all_senders, "hashtags": hashtags,
+        "member_graphs": member_graphs,
         "coverage": {"classic_only": classic_only, "adult_only": adult_only,
                      "both": both, "with_q": classic_only + adult_only + both},
         "graph": gpreview,
@@ -193,6 +205,20 @@ def _hbars(data, label, val, color, click_kind=None) -> str:
                      f'fill="transparent"{clk}><title>{_esc(lab)}: показати пости</title></rect>')
     s.append("</svg>")
     return "".join(s)
+
+
+def _participants(senders) -> str:
+    mx = max((s["n"] for s in senders), default=1)
+    rows = []
+    for s in senders:
+        w = max(1.5, s["n"] / mx * 100)
+        rows.append(
+            f'<div class="prow" data-uid="{_esc(s["uid"])}" data-handle="{_esc(s["handle"])}" '
+            f'title="показати граф учасника">'
+            f'<span class="pn">{_esc(s["u"])}</span>'
+            f'<span class="pbarwrap"><span class="pbar" style="width:{w:.1f}%"></span></span>'
+            f'<span class="pv">{_fmt(s["n"])}</span></div>')
+    return f'<div id="plist">{"".join(rows)}</div>'
 
 
 def _coverage(cov) -> str:
@@ -316,20 +342,28 @@ a.post:hover{background:var(--plane)}
 .covrow a{color:var(--s1);text-decoration:none;font-size:.78rem;white-space:nowrap}
 .covrow a:hover{text-decoration:underline}
 .hint{color:var(--muted);font-size:.85rem}
+#plist{max-height:462px;overflow-y:auto;display:flex;flex-direction:column;gap:1px}
+.prow{display:flex;align-items:center;gap:8px;padding:4px 6px;border-radius:6px;cursor:pointer;font-size:.82rem}
+.prow:hover{background:var(--plane)}
+.prow .pn{width:150px;flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.prow .pbarwrap{flex:1}
+.prow .pbar{display:block;height:12px;background:var(--s1);border-radius:3px}
+.prow .pv{width:48px;text-align:right;font-variant-numeric:tabular-nums;color:var(--ink2)}
 </style></head><body>
 <h1>Craftorium — огляд зібраних даних</h1>
 <div class="sub">__SUB__</div>
 <div class="kpis">__KPIS__</div>
 <div class="card"><h2>Активність по місяцях (повідомлень/міс)</h2>__TIMELINE__</div>
 <div class="grid2">
-<div class="card"><h2>Найактивніші учасники</h2>__SENDERS__</div>
+<div class="card"><h2>Учасники <span style="color:var(--muted);font-weight:400;text-transform:none;letter-spacing:0">(клікніть, щоб побачити граф)</span></h2>__SENDERS__</div>
 <div class="card"><h2>Хештеги (топ-14)</h2>__TAGS__</div>
 </div>
 <div class="grid2">
 <div class="card"><h2>Покриття анкетами</h2>__COVERAGE__<div class="legend">__COVLEG__</div>
 <div class="foot">З __ACTIVE__ активних учасників анкету заповнили лише __WITHQ__ — решта переважно спілкуються.</div></div>
-<div class="card"><h2>Граф: мрії → теми → повідомлення __GUSER__</h2>__GRAPH__<div class="legend">__GLEG__</div></div>
+<div class="card"><h2 id="gh">Граф: мрії → теми → повідомлення __GUSER__</h2><div id="gbody">__GRAPH__</div><div class="legend">__GLEG__</div></div>
 </div>
+<div id="mgraphs" hidden>__MGRAPHS__</div>
 <div class="card"><h2 id="detail-h">Деталі</h2>
 <div id="detail-body"><div class="hint">Клікніть стовпчик у «Хештеги» або сегмент у «Покриття анкетами», щоб побачити відповідні пости.</div></div></div>
 <script id="detail-data" type="application/json">__DETAIL__</script>
@@ -359,9 +393,22 @@ a.post:hover{background:var(--plane)}
   }
   document.querySelectorAll('[data-key]').forEach(function(e){e.addEventListener('click',function(){openTag(e.getAttribute('data-key'));});});
   document.querySelectorAll('[data-cov]').forEach(function(e){e.addEventListener('click',function(){openCov(e.getAttribute('data-cov'));});});
+  var gh=document.getElementById('gh'), gbody=document.getElementById('gbody'), mg=document.getElementById('mgraphs');
+  function showMember(uid, handle){
+    var name = (handle||'').replace(/^@/,'');
+    var block = mg.querySelector('[data-uid="'+uid+'"]');
+    gh.textContent = 'Граф: @' + name;
+    gbody.innerHTML = block ? block.innerHTML
+      : '<div class="empty">У @'+esc(name)+' ще немає графа — немає заповненої анкети або тем.</div>';
+    gh.scrollIntoView({behavior:'smooth',block:'nearest'});
+  }
+  document.querySelectorAll('.prow').forEach(function(e){e.addEventListener('click',function(){
+    showMember(e.getAttribute('data-uid'), e.getAttribute('data-handle'));});});
   var hsh = decodeURIComponent((location.hash||'').replace(/^#/,''));
   if(hsh.indexOf('tag=')===0) openTag(hsh.slice(4));
   else if(hsh.indexOf('cov=')===0) openCov(hsh.slice(4));
+  else if(hsh.indexOf('member=')===0){var row=document.querySelector('.prow[data-uid="'+hsh.slice(7)+'"]');
+    if(row) showMember(row.getAttribute('data-uid'), row.getAttribute('data-handle'));}
 })();
 </script>
 </body></html>"""
@@ -392,13 +439,15 @@ def build(out_path) -> dict:
             .replace("__SUB__", sub)
             .replace("__KPIS__", kpis)
             .replace("__TIMELINE__", _timeline(d["monthly"]))
-            .replace("__SENDERS__", _hbars(d["top_senders"], lambda x: x["u"], lambda x: x["n"], "var(--s1)"))
+            .replace("__SENDERS__", _participants(d["all_senders"]))
             .replace("__TAGS__", _hbars(d["hashtags"], lambda x: x["t"], lambda x: x["n"], "var(--s2)", click_kind="tag"))
             .replace("__COVERAGE__", _coverage(d["coverage"]))
             .replace("__COVLEG__", covleg)
             .replace("__ACTIVE__", str(d["active"]))
             .replace("__WITHQ__", str(d["coverage"]["with_q"]))
             .replace("__GRAPH__", _graph(d["graph"]))
+            .replace("__MGRAPHS__", "".join(
+                f'<div data-uid="{uid}">{svg}</div>' for uid, svg in d["member_graphs"].items()))
             .replace("__GLEG__", gleg)
             .replace("__GUSER__", guser)
             .replace("__DETAIL__", json.dumps(

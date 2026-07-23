@@ -29,7 +29,7 @@ The 9 questions, in order:
 
 You will receive a forwarded message. Decide:
 
-`is_anketa_mriynyka` is TRUE if and only if the user's first three responses, in document order, ATTEMPT to address questions 1, 2, and 3. Responses need not be literal or correct — Q1 needs any name/nickname, Q2 needs any character/figure/emotion/trait, Q3 needs any holiday/celebration/special day.
+`is_anketa_mriynyka` is TRUE if and only if the post is this self-introduction format AND the user gives a name/nickname (Q1) plus at least one of Q2 or Q3. Responses need not be literal or correct — Q1 needs any name/nickname, Q2 needs any character/figure/emotion/trait, Q3 needs any holiday/celebration/special day. Posts that number their answers by the questionnaire's own numbering (e.g. "1) …", "3) …") count even if a middle question is skipped or left blank. Do NOT treat generic numbered lists (instructions, polls, course steps) as the questionnaire — the answers must be personal self-introduction responses.
 
 If `is_anketa_mriynyka` is TRUE, also extract the user's response to each question into the corresponding field. Posts often echo the question text before the answer — extract only the user's response, not the echoed question. Trim hashtags and step labels (e.g. "Перша сходинка"). Use an empty string for any field where no response is present.
 

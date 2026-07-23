@@ -19,6 +19,19 @@ from craftorium.telegram import (
 )
 
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
+# A questionnaire "point" marker like "0)", "1)", "5-1)" — used to spot numbered
+# questionnaire posts that carry no routing hashtag (posted as thread replies, etc.).
+_NUMBERED_RE = re.compile(r"\b\d(?:-\d)?\)")
+
+
+# A self-introduction naming its own name field ("Ім'я", "звати", "називали") — used to
+# separate real untagged questionnaires from ordinary numbered chatter (bot help, etc.).
+_NAME_RE = re.compile(r"Ім['ʼ`я]|звати|називал", re.IGNORECASE)
+
+
+def _looks_numbered(text: str) -> bool:
+    """True if `text` has >=3 numbered point markers (0)/1)/5-1)…) — a questionnaire shape."""
+    return bool(text) and len(_NUMBERED_RE.findall(text)) >= 3
 
 
 def _now():
@@ -150,85 +163,94 @@ def _done_ids(field: str) -> set:
     return {u["_id"] for u in db.users().find({field: {"$exists": True}}, {"_id": 1})}
 
 
+# Routing hashtags. Both formats are frequently mis-tagged, so each analyzer is fed a
+# superset of the tags it "owns" and its own boolean verdict is the final arbiter:
+#   - classic ("Анкета Мрійника") owns #знайомство / #мрійник
+#   - adult   ("Анкета дорослого") owns #дорослий, but is also run on #знайомство /
+#     #мрійник posts (adult-format questionnaires are routinely posted under those tags).
+_CLASSIC_TAGS = frozenset({config.HASHTAG, "#мрійник"})
+_ADULT_TAGS = frozenset({config.ADULT_HASHTAG, config.HASHTAG, "#мрійник"})
+_ROUTING_TAGS = sorted(_CLASSIC_TAGS | _ADULT_TAGS)
+
+
 def run_questionnaire(group_id: int | None = None, user_id=None) -> dict:
-    """Extract both questionnaire formats for users that don't have them yet."""
+    """Extract both questionnaire formats for users that don't have them yet.
+
+    A post is a *candidate* if it carries a routing hashtag OR is an untagged
+    numbered-questionnaire post (a shape the old reply-thread scraper caught but a purely
+    hashtag-driven query misses). Each candidate is offered to whichever analyzer(s) apply;
+    the analyzer's own `is_anketa_*` verdict decides the format, so a mis-tagged post still
+    lands in the right bucket. First positive match per (user, format) wins.
+    """
     counts = {"analyzed": 0, "matched": 0, "adult_analyzed": 0, "adult_matched": 0,
               "deferred": 0}
-
-    # ----- Classic "Анкета Мрійника" (#знайомство) -----
     done = _done_ids("questionnaire_src_id")
+    done_a = _done_ids("questionnaire_adult_src_id")
     if user_id is not None:
         done.discard(user_id)
+        done_a.discard(user_id)
 
-    base = {"hashtags": config.HASHTAG}
-    if group_id is not None:
-        base["group_id"] = group_id
-    if user_id is not None:
-        base["sender_id"] = user_id
+    def consider(sid, msg_id, text, *, classic: bool, adult: bool) -> None:
+        if not sid or not text or (user_id is not None and sid != user_id):
+            return
+        if classic and sid not in done:
+            counts["analyzed"] += 1
+            try:
+                answers = questionnaire.analyze(text)
+                if answers:
+                    _store_questionnaire(sid, msg_id, answers)
+                    done.add(sid)
+                    counts["matched"] += 1
+            except queue.AIDeferred:
+                counts["deferred"] += 1
+        if adult and sid not in done_a:
+            counts["adult_analyzed"] += 1
+            try:
+                answers = questionnaire.analyze_adult(text)
+                if answers:
+                    _store_adult(sid, msg_id, answers)
+                    done_a.add(sid)
+                    counts["adult_matched"] += 1
+            except queue.AIDeferred:
+                counts["deferred"] += 1
 
-    for m in db.messages().find(base).sort("date", 1):
-        sid = m.get("sender_id")
-        if not sid or sid in done:
-            continue
-        counts["analyzed"] += 1
-        try:
-            answers = questionnaire.analyze(m["text"])
-        except queue.AIDeferred:
-            counts["deferred"] += 1
-            continue
-        if answers:
-            _store_questionnaire(sid, m["_id"], answers)
-            done.add(sid)
-            counts["matched"] += 1
+    def scope(q: dict) -> dict:
+        if group_id is not None:
+            q["group_id"] = group_id
+        if user_id is not None:
+            q["sender_id"] = user_id
+        return q
 
-    # Backfill path: a #мрійник+#знайомство reply pointing at an untagged parent.
+    # Candidate 1: any routing-hashtag post, oldest first. Run each analyzer only where its
+    # tags apply (so #дорослий posts aren't needlessly fed to the classic analyzer).
+    for m in db.messages().find(scope({"hashtags": {"$in": _ROUTING_TAGS}})).sort("date", 1):
+        tags = set(m.get("hashtags") or [])
+        consider(m.get("sender_id"), m["_id"], m.get("text", ""),
+                 classic=bool(tags & _CLASSIC_TAGS), adult=bool(tags & _ADULT_TAGS))
+
+    # Candidate 2: untagged (or otherwise-tagged) numbered-questionnaire posts — recovers
+    # questionnaires posted without a routing hashtag. Pre-filtered by a cheap `N)` regex,
+    # then confirmed by `_looks_numbered` AND gated on being a thread reply (the anchor-reply
+    # pattern the old scraper walked) or carrying an explicit name field — this keeps real
+    # self-introductions while dropping ordinary numbered chatter. Both analyzers arbitrate.
+    numbered_q = scope({"hashtags": {"$nin": _ROUTING_TAGS}, "text": {"$regex": r"\d\)"}})
+    for m in db.messages().find(numbered_q).sort("date", 1):
+        text = m.get("text", "")
+        if _looks_numbered(text) and (
+                m.get("reply_to_msg_id") is not None or _NAME_RE.search(text)):
+            consider(m.get("sender_id"), m["_id"], text, classic=True, adult=True)
+
+    # Candidate 3: reply-backfill — a #мрійник+#знайомство reply pointing at an untagged
+    # parent that holds the actual questionnaire.
     reply_q = {"hashtags": {"$all": ["#мрійник", config.HASHTAG]},
                "reply_to_msg_id": {"$ne": None}}
     if group_id is not None:
         reply_q["group_id"] = group_id
     for r in db.messages().find(reply_q).sort("date", 1):
         parent = db.messages().find_one({"_id": f"{r['group_id']}:{r['reply_to_msg_id']}"})
-        if not parent or not parent.get("text"):
-            continue
-        sid = parent.get("sender_id")
-        if not sid or sid in done or (user_id is not None and sid != user_id):
-            continue
-        counts["analyzed"] += 1
-        try:
-            answers = questionnaire.analyze(parent["text"])
-        except queue.AIDeferred:
-            counts["deferred"] += 1
-            continue
-        if answers:
-            _store_questionnaire(sid, parent["_id"], answers)
-            done.add(sid)
-            counts["matched"] += 1
-
-    # ----- Adult "Анкета дорослого" (#дорослий) -----
-    done_a = _done_ids("questionnaire_adult_src_id")
-    if user_id is not None:
-        done_a.discard(user_id)
-
-    base_a = {"hashtags": config.ADULT_HASHTAG}
-    if group_id is not None:
-        base_a["group_id"] = group_id
-    if user_id is not None:
-        base_a["sender_id"] = user_id
-
-    for m in db.messages().find(base_a).sort("date", 1):
-        sid = m.get("sender_id")
-        if not sid or sid in done_a:
-            continue
-        counts["adult_analyzed"] += 1
-        try:
-            answers = questionnaire.analyze_adult(m["text"])
-        except queue.AIDeferred:
-            counts["deferred"] += 1
-            continue
-        if answers:
-            _store_adult(sid, m["_id"], answers)
-            done_a.add(sid)
-            counts["adult_matched"] += 1
+        if parent and parent.get("text"):
+            consider(parent.get("sender_id"), parent["_id"], parent["text"],
+                     classic=True, adult=True)
 
     msg = (f"[questionnaire] mriynyk: analyzed={counts['analyzed']} matched={counts['matched']} "
            f"| dorosliy: analyzed={counts['adult_analyzed']} matched={counts['adult_matched']}")

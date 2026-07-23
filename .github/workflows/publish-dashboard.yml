@@ -1,0 +1,105 @@
+name: publish dashboard
+
+# Rebuilds the dashboard from MongoDB and publishes it to GitHub Pages.
+#
+# Two modes, decided by whether the TG_SESSION secret is set:
+#   - with it     → runs the full `daily` pipeline (ingest → questionnaire → topics → graph)
+#                   so Mongo is fresh before the page is rendered;
+#   - without it  → renders whatever is already in Mongo (ingest stays on your machine).
+#
+# The rendered page is never committed — it goes straight from the runner to Pages
+# as an artifact, so the personal data it carries stays out of git history.
+
+on:
+  schedule:
+    # 05:00 UTC daily — after the group's overnight activity, before the morning.
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Re-ingest the whole history instead of only new messages"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+      TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+      TELEGRAM_CHANNEL: ${{ vars.TELEGRAM_CHANNEL }}
+      TG_SESSION_NAME: craftorium_session
+      MONGODB_URI: ${{ secrets.MONGODB_URI }}
+      MONGODB_DB: ${{ vars.MONGODB_DB || 'craftorium' }}
+      # Unset → craftorium falls back to the offline provider, which queues AI work
+      # instead of running it. Set it so the nightly run actually analyses new messages.
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # The AI caches are the expensive part: without them every run re-analyses
+      # every message. Rolling key — always writes a fresh entry, always restores
+      # the newest previous one.
+      - name: Restore AI caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ai_verdict_cache.json
+            topics_cache.json
+          key: craftorium-ai-cache-${{ github.run_id }}
+          restore-keys: craftorium-ai-cache-
+
+      - name: Restore Telegram session
+        id: session
+        env:
+          TG_SESSION: ${{ secrets.TG_SESSION }}
+        run: |
+          if [ -n "$TG_SESSION" ]; then
+            printf '%s' "$TG_SESSION" | base64 --decode > craftorium_session.session
+            echo "have_session=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "have_session=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::TG_SESSION not set — skipping ingest, rendering from existing MongoDB data."
+          fi
+
+      - name: Run pipeline
+        if: steps.session.outputs.have_session == 'true'
+        run: python -m craftorium daily ${{ inputs.full && '--full' || '' }}
+
+      - name: Render dashboard
+        run: python -m craftorium dashboard --out web/index.html
+
+      - name: Drop the session file
+        if: always()
+        run: rm -f craftorium_session.session
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4

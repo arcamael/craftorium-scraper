@@ -1,0 +1,4 @@
+anthropic>=0.97
+Telethon>=1.43
+pymongo[srv]>=4.17
+python-dotenv>=1.0

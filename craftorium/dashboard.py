@@ -359,13 +359,13 @@ a.post:hover{background:var(--plane)}
 <div class="card"><h2>Хештеги (топ-14)</h2>__TAGS__</div>
 </div>
 <div class="grid2">
-<div class="card"><h2>Покриття анкетами</h2>__COVERAGE__<div class="legend">__COVLEG__</div>
+<div class="card"><h2>Анкети мрійника та дорослого</h2>__COVERAGE__<div class="legend">__COVLEG__</div>
 <div class="foot">З __ACTIVE__ активних учасників анкету заповнили лише __WITHQ__ — решта переважно спілкуються.</div></div>
 <div class="card"><h2 id="gh">Граф: мрії → теми → повідомлення __GUSER__</h2><div id="gbody">__GRAPH__</div><div class="legend">__GLEG__</div></div>
 </div>
 <div id="mgraphs" hidden>__MGRAPHS__</div>
 <div class="card"><h2 id="detail-h">Деталі</h2>
-<div id="detail-body"><div class="hint">Клікніть стовпчик у «Хештеги» або сегмент у «Покриття анкетами», щоб побачити відповідні пости.</div></div></div>
+<div id="detail-body"><div class="hint">Клікніть стовпчик у «Хештеги» або сегмент у «Анкети мрійника та дорослого», щоб побачити відповідні пости.</div></div></div>
 <script id="detail-data" type="application/json">__DETAIL__</script>
 <script>
 (function(){

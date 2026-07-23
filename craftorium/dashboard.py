@@ -20,6 +20,11 @@ from craftorium import db, graph
 
 _SEED = 7
 
+# Geometry for the graphs shown in a dashboard card. Labels are always on, so the layout
+# needs more room than the plain-dots one; the viewBox stays small enough that the SVG,
+# scaled down to the card width, still renders the 12px labels legibly.
+_CARD_GRAPH = {"W": 560, "H": 430, "labeled": True, "repel": 1500, "linklen": 72}
+
 
 # ---------------- data ----------------
 
@@ -78,7 +83,7 @@ def _gather() -> dict:
     for guid in db.edges().distinct("user_id"):
         mg = graph.export_user(guid)
         if mg["nodes"]:
-            member_graphs[str(guid)] = _graph(mg, W=520, H=400)
+            member_graphs[str(guid)] = _graph(mg, **_CARD_GRAPH)
 
     # Drill-down data: posts per hashtag, and the users behind each coverage segment.
     hashtag_posts = {}
@@ -303,12 +308,48 @@ def _graph(g, W=440, H=340, labeled=False, repel=780, linklen=46) -> str:
     if labeled:
         # Persistent labels on the meaningful nodes only (goal/topic/user); messages stay dots.
         cap = {"goal": 34, "topic": 30, "user": 24}
-        for nd in nodes:
+        placed = []  # (x0, y0, x1, y1) of labels already emitted, for collision checks
+
+        def _free(box) -> bool:
+            return not any(box[0] < p[2] and p[0] < box[2] and box[1] < p[3] and p[1] < box[3]
+                           for p in placed)
+
+        for nd in sorted(nodes, key=lambda n: n["y"]):
             if nd["type"] in cap and nd["label"]:
                 lab = nd["label"]
                 lab = lab if len(lab) <= cap[nd["type"]] else lab[:cap[nd["type"]] - 1] + "…"
+                # A label sits to the right of its node, and flips to the left when it would
+                # not fit there and the left side has more room — 6.9px/char at font-size 12
+                # is a hair above the measured average width, so the estimate errs wide.
+                w = len(lab) * 6.9
+                gap = R.get(nd["type"], 4) + 4
+                fits_right = nd["x"] + gap + w <= W
+                flip = not fits_right and nd["x"] - gap > W - (nd["x"] + gap)
+                # Labels sit at the node's height by default; when that box is taken, step
+                # away in 15px increments (~one line), trying the other side of the node at
+                # each step, until a free slot is found.
+                y0 = nd["y"] + 4
+                ly, lx = y0, nd["x"] - gap if flip else nd["x"] + gap
+                for dy in (0, -15, 15, -30, 30, -45, 45, -60, 60, -75, 75):
+                    cy = y0 + dy
+                    if not 14 <= cy <= H - 4:
+                        continue
+                    for side in (flip, not flip):
+                        cx = nd["x"] - gap if side else nd["x"] + gap
+                        cx0 = cx - w if side else cx
+                        if cx0 < 0 or cx0 + w > W:
+                            continue
+                        if _free((cx0, cy - 11, cx0 + w, cy + 4)):
+                            ly, lx, flip = cy, cx, side
+                            break
+                    else:
+                        continue
+                    break
+                anchor = 'text-anchor="end" ' if flip else ""
+                x0 = lx - w if flip else lx
+                placed.append((x0, ly - 11, x0 + w, ly + 4))
                 s.append(
-                    f'<text x="{nd["x"]+R.get(nd["type"],4)+4:.1f}" y="{nd["y"]+4:.1f}" '
+                    f'<text x="{lx:.1f}" y="{ly:.1f}" {anchor}'
                     f'font-size="12" fill="var(--ink)" paint-order="stroke" '
                     f'stroke="var(--surface)" stroke-width="3" stroke-linejoin="round" '
                     f'pointer-events="none">{_esc(lab)}</text>')
@@ -477,7 +518,7 @@ def build(out_path) -> dict:
             .replace("__COVLEG__", covleg)
             .replace("__ACTIVE__", str(d["active"]))
             .replace("__WITHQ__", str(d["coverage"]["with_q"]))
-            .replace("__GRAPH__", _graph(d["graph"]))
+            .replace("__GRAPH__", _graph(d["graph"], **_CARD_GRAPH))
             .replace("__MGRAPHS__", "".join(
                 f'<div data-uid="{uid}">{svg}</div>' for uid, svg in d["member_graphs"].items()))
             .replace("__GLEG__", gleg)

@@ -2,8 +2,11 @@
 
 All charts are static SVG generated server-side — no JavaScript, no external
 libraries, no network at runtime — so the page opens in any browser and works
-offline. Native SVG <title> elements provide hover tooltips. The output contains
-personal data (names, usernames), so keep it local / gitignored.
+offline. Native SVG <title> elements provide hover tooltips.
+
+The output contains personal data (names, usernames, message excerpts, questionnaire
+answers), so it is always gitignored. It is published to GitHub Pages as a public static
+page by the render step in CI — see "Publishing the dashboard" in the README.
 """
 
 import html

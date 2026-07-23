@@ -80,8 +80,54 @@ Set `ANTHROPIC_API_KEY`, then schedule:
 0 6 * * *  cd /path/to/craftorium-scraper && .venv/bin/python -m craftorium daily
 ```
 
+## Publishing the dashboard (GitHub Pages)
+
+The dashboard is one self-contained HTML file — no JS libraries, no runtime network — so
+it publishes as a plain static page at
+**https://arcamael.github.io/craftorium-scraper/**.
+
+`web/` is the Pages publish root. The rendered page is written into it as `web/index.html`
+and is **gitignored**: `.github/workflows/publish-dashboard.yml` renders it on the runner
+and uploads it straight to Pages as an artifact, so the personal data it carries never
+enters git history — only the live URL.
+
+> The published page is **public**: anyone with the URL reads every member's name, handle,
+> message excerpts, and questionnaire answers. GitHub Pages sites are always public, even
+> from a private repo.
+
+One-time setup:
+
+1. **Settings → Pages → Source: GitHub Actions**, or
+   `gh api -X POST repos/arcamael/craftorium-scraper/pages -f build_type=workflow`
+2. Add the secrets and variables below.
+
+Then:
+
+```
+scripts/publish.sh            # render locally from MongoDB and preview before publishing
+scripts/publish.sh --daily    # run the full pipeline first, then render
+scripts/publish.sh --deploy   # publish: dispatch the workflow (it renders + deploys)
+```
+
+### Scheduled publishing
+
+The workflow runs nightly at 05:00 UTC and on manual dispatch. Repository secrets:
+
+| Secret | Purpose |
+|--------|---------|
+| `MONGODB_URI` | Atlas connection string — **Atlas Network Access must allow `0.0.0.0/0`**, runner IPs are dynamic |
+| `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | read at import time even for a render-only run |
+| `TG_SESSION` | *optional* — `base64 -i craftorium_session.session`. Set it to run ingest in CI; leave it unset and the workflow only re-renders what is already in Mongo |
+| `ANTHROPIC_API_KEY` | *optional* — without it the AI stages fall back to the offline provider and queue instead of analyzing |
+
+Repository variables: `TELEGRAM_CHANNEL`, `MONGODB_DB`.
+
+The AI caches are carried between runs by `actions/cache`, so a nightly run only pays for
+genuinely new messages. Pages limits (1 GB site, 100 GB/month) are not a factor for a
+~1 MB page.
+
 ## Notes
 
 - Secrets and personal-data outputs are gitignored: `.env`, `*.session`, the caches,
-  `ai_pending.jsonl` / `ai_results.jsonl`, and `dashboard.html`.
+  `ai_pending.jsonl` / `ai_results.jsonl`, `dashboard.html`, and `web/index.html`.
 - `counter.py` is a standalone message-count utility, superseded by `stats` / `dashboard`.

@@ -1,0 +1,6 @@
+# This directory is the GitHub Pages publish root. The dashboard is generated from
+# MongoDB on every run, and — same reasoning as the root .gitignore — the rendered
+# page carries personal data, so it never lands in git. It reaches Pages only as a
+# workflow artifact.
+index.html
+graph_*.html

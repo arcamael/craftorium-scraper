@@ -94,6 +94,16 @@ def _gather() -> dict:
                 {"tg_link": 1, "username": 1, "display_name": 1, "date": 1, "text": 1}
             ).sort("date", -1)]
 
+    # Every message of every member, so clicking a participant can list their posts.
+    user_posts = {}
+    for m in db.messages().find(
+            {"sender_id": {"$ne": None}},
+            {"sender_id": 1, "tg_link": 1, "date": 1, "text": 1}).sort("date", -1):
+        user_posts.setdefault(str(m["sender_id"]), []).append(
+            {"link": m.get("tg_link", ""),
+             "date": m["date"].strftime("%Y-%m-%d") if m.get("date") else "",
+             "text": (m.get("text", "") or "")[:200].replace("\n", " ")})
+
     def _qlink(src_id):
         if not src_id:
             return ""
@@ -139,6 +149,7 @@ def _gather() -> dict:
                      "both": both, "with_q": classic_only + adult_only + both},
         "graph": gpreview,
         "hashtag_posts": hashtag_posts,
+        "user_posts": user_posts,
         "coverage_users": coverage_users,
     }
 
@@ -336,7 +347,8 @@ svg{display:block;width:100%;height:auto;overflow:visible}
 .empty{color:var(--muted);padding:40px;text-align:center}
 circle:hover{filter:brightness(1.15)}rect:hover{filter:brightness(1.08)}
 .clickable{cursor:pointer}
-#detail-body{max-height:460px;overflow-y:auto;display:flex;flex-direction:column;gap:3px}
+#cov-body,#tag-body,#up-body{max-height:460px;overflow-y:auto;display:flex;flex-direction:column;gap:3px}
+.sep{border:0;height:50px;background:var(--axis);border-radius:3px;margin:26px 0 36px}
 a.post{display:block;text-decoration:none;color:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--border)}
 a.post:hover{background:var(--plane)}
 .post-meta{display:block;font-size:.72rem;color:var(--muted);margin-bottom:2px;font-variant-numeric:tabular-nums}
@@ -358,41 +370,55 @@ a.post:hover{background:var(--plane)}
 <div class="kpis">__KPIS__</div>
 <div class="card"><h2>Активність по місяцях (повідомлень/міс)</h2>__TIMELINE__</div>
 <div class="grid2">
-<div class="card"><h2>Учасники <span style="color:var(--muted);font-weight:400;text-transform:none;letter-spacing:0">(клікніть, щоб побачити граф)</span></h2>__SENDERS__</div>
-<div class="card"><h2>Хештеги (топ-14)</h2>__TAGS__</div>
-</div>
-<div class="grid2">
 <div class="card"><h2>Анкети мрійника та дорослого</h2>__COVERAGE__<div class="legend">__COVLEG__</div>
 <div class="foot">З __ACTIVE__ активних учасників анкету заповнили лише __WITHQ__ — решта переважно спілкуються.</div></div>
+<div class="card"><h2 id="cov-h">Анкети — деталі</h2>
+<div id="cov-body"><div class="hint">Клікніть сегмент у «Анкети мрійника та дорослого», щоб побачити список учасників.</div></div></div>
+</div>
+<hr class="sep">
+<div class="grid2">
+<div class="card"><h2>Хештеги (топ-14)</h2>__TAGS__</div>
+<div class="card"><h2 id="tag-h">Хештеги — деталі</h2>
+<div id="tag-body"><div class="hint">Клікніть стовпчик у «Хештеги», щоб побачити відповідні пости.</div></div></div>
+</div>
+<hr class="sep">
+<div class="grid2">
+<div class="card"><h2>Учасники <span style="color:var(--muted);font-weight:400;text-transform:none;letter-spacing:0">(клікніть, щоб побачити граф)</span></h2>__SENDERS__</div>
 <div class="card"><h2 id="gh">Граф: мрії → теми → повідомлення __GUSER__</h2><div id="gbody">__GRAPH__</div><div class="legend">__GLEG__</div></div>
 </div>
+<div class="card"><h2 id="up-h">Повідомлення учасника</h2>
+<div id="up-body"><div class="hint">Клікніть учасника у «Учасники», щоб побачити всі його повідомлення.</div></div></div>
 <div id="mgraphs" hidden>__MGRAPHS__</div>
-<div class="card"><h2 id="detail-h">Деталі</h2>
-<div id="detail-body"><div class="hint">Клікніть стовпчик у «Хештеги» або сегмент у «Анкети мрійника та дорослого», щоб побачити відповідні пости.</div></div></div>
 <script id="detail-data" type="application/json">__DETAIL__</script>
 <script>
 (function(){
   var D = JSON.parse(document.getElementById('detail-data').textContent);
-  var h = document.getElementById('detail-h'), body = document.getElementById('detail-body');
+  var tagH = document.getElementById('tag-h'), tagBody = document.getElementById('tag-body');
+  var covH = document.getElementById('cov-h'), covBody = document.getElementById('cov-body');
+  var upH = document.getElementById('up-h'), upBody = document.getElementById('up-body');
   function esc(s){return (s||'').replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+  function posts2html(posts, noUser){
+    return posts.length ? posts.map(function(p){
+      var meta = esc(p.date) + (noUser ? '' : ' · ' + esc(p.user));
+      return '<a class="post" href="'+esc(p.link)+'" target="_blank" rel="noopener">'
+        +'<span class="post-meta">'+meta+'</span>'
+        +'<span class="post-text">'+esc(p.text)+'</span></a>';}).join('') : '<div class="hint">нема постів</div>';
+  }
   function openTag(tag){
     var posts = (D.hashtag_posts||{})[tag] || [];
-    h.textContent = tag + ' — ' + posts.length + ' постів';
-    body.innerHTML = posts.length ? posts.map(function(p){
-      return '<a class="post" href="'+esc(p.link)+'" target="_blank" rel="noopener">'
-        +'<span class="post-meta">'+esc(p.date)+' · '+esc(p.user)+'</span>'
-        +'<span class="post-text">'+esc(p.text)+'</span></a>';}).join('') : '<div class="hint">нема постів</div>';
-    document.getElementById('detail-h').scrollIntoView({behavior:'smooth',block:'nearest'});
+    tagH.textContent = tag + ' — ' + posts.length + ' постів';
+    tagBody.innerHTML = posts2html(posts);
+    tagH.scrollIntoView({behavior:'smooth',block:'nearest'});
   }
   function openCov(key){
     var info = (D.coverage_users||{})[key] || {label:key, users:[]};
-    h.textContent = info.label + ' — ' + info.users.length + ' учасників';
-    body.innerHTML = info.users.length ? info.users.map(function(u){
+    covH.textContent = info.label + ' — ' + info.users.length + ' учасників';
+    covBody.innerHTML = info.users.length ? info.users.map(function(u){
       var links = (u.links||[]).map(function(l){return '<a href="'+esc(l.href)+'" target="_blank" rel="noopener">'+esc(l.t)+' ↗</a>';}).join(' · ');
       var name = esc(u.user||'') || esc(u.display||'—');
       var disp = (u.user && u.display) ? ' <span class="post-meta" style="display:inline">'+esc(u.display)+'</span>' : '';
       return '<div class="covrow"><span style="flex:1">'+name+disp+'</span>'+links+'</div>';}).join('') : '<div class="hint">нема</div>';
-    document.getElementById('detail-h').scrollIntoView({behavior:'smooth',block:'nearest'});
+    covH.scrollIntoView({behavior:'smooth',block:'nearest'});
   }
   document.querySelectorAll('[data-key]').forEach(function(e){e.addEventListener('click',function(){openTag(e.getAttribute('data-key'));});});
   document.querySelectorAll('[data-cov]').forEach(function(e){e.addEventListener('click',function(){openCov(e.getAttribute('data-cov'));});});
@@ -403,6 +429,9 @@ a.post:hover{background:var(--plane)}
     gh.textContent = 'Граф: @' + name;
     gbody.innerHTML = block ? block.innerHTML
       : '<div class="empty">У @'+esc(name)+' ще немає графа — немає заповненої анкети або тем.</div>';
+    var posts = (D.user_posts||{})[uid] || [];
+    upH.textContent = 'Повідомлення @' + name + ' — ' + posts.length;
+    upBody.innerHTML = posts2html(posts, true);
     gh.scrollIntoView({behavior:'smooth',block:'nearest'});
   }
   document.querySelectorAll('.prow').forEach(function(e){e.addEventListener('click',function(){
@@ -454,7 +483,8 @@ def build(out_path) -> dict:
             .replace("__GLEG__", gleg)
             .replace("__GUSER__", guser)
             .replace("__DETAIL__", json.dumps(
-                {"hashtag_posts": d["hashtag_posts"], "coverage_users": d["coverage_users"]},
+                {"hashtag_posts": d["hashtag_posts"], "coverage_users": d["coverage_users"],
+                 "user_posts": d["user_posts"]},
                 ensure_ascii=False).replace("</", "<\\/")))
     Path(out_path).write_text(page, encoding="utf-8")
     return d
